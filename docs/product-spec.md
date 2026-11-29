@@ -1,6 +1,6 @@
 # Spotter Product Specification
 
-Status: Current product behavior for the `1.5.0` release. Items in "Open
+Status: Current product behavior for the `1.5.1` release. Items in "Open
 product decisions" remain unresolved.
 
 ## Purpose
@@ -32,11 +32,34 @@ be synchronized.
 - Collaborative editing or real-time multi-device workout updates.
 - Publishing a native iOS or Android application.
 
-The initial `0.1.0` release and current `1.5.0` target one trusted user per
+The initial `0.1.0` release and current `1.5.1` target one trusted user per
 deployment without built-in authentication. The server boundary keeps
 ownership and authorization concerns isolated so accounts can be added without
 rewriting the workout model. An untrusted or internet-exposed deployment
 requires an authenticating reverse proxy until that product work is completed.
+
+For Cloudflare Access deployments, an expired API session triggers browser
+login after queued local workout saves finish. The same device retains its
+active workout, finished workouts, and pending synchronization throughout
+login; synchronization resumes automatically on return without duplicates.
+Ordinary offline/network failures do not trigger login. Repeated login failure
+shows a Sign in action while offline workout logging remains available. Failed
+local saves block login navigation, and online catalogue/template drafts are
+not persisted across it.
+
+Cached workouts appear after local hydration without waiting for the network.
+If local storage cannot open, the app offers a retry without clearing data. A
+failed workout save keeps its snapshot in memory and offers Retry saving workout,
+including after Finish; new workout starts and automatic login/update navigation
+wait for successful local saves. Two tabs cannot start different active workouts
+on the same device. Finishing across local Monday midnight marks the selected
+day complete in the completion date's ISO week.
+
+New workout measurements and counts respect the existing API limits before
+persistence. Interval plans whose total recorded work would exceed seven days
+cannot start until adjusted. Confirmed completed history is available after an
+offline reload, and history controls cannot be edited while a save is pending or
+while disconnected. Optional theme/unit storage failure leaves the app usable.
 
 Toast messages disappear automatically after ten seconds unless dismissed
 earlier with their × button. Every new message, including a repeated message,

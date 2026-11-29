@@ -38,19 +38,19 @@ test('normalizes a pushed release tag for the application', () => {
   );
 });
 
-test('normalizes the stable 1.5.0 release tag', () => {
+test('normalizes the stable 1.5.1 release tag', () => {
   assert.deepEqual(
     resolveReleaseMetadata({
       eventName: 'push',
-      refName: 'v1.5.0',
+      refName: 'v1.5.1',
       sha,
-      packageVersion: '1.5.0',
+      packageVersion: '1.5.1',
     }),
     {
-      appVersion: '1.5.0',
+      appVersion: '1.5.1',
       imageTag: '',
       isPrerelease: false,
-      releaseVersion: '1.5.0',
+      releaseVersion: '1.5.1',
     },
   );
 });

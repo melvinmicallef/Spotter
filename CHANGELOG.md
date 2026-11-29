@@ -6,6 +6,62 @@ All notable changes to Spotter are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-11-29
+
+### Fixed
+
+- Confirm leaving Workout with browser Back and clear lingering exercise-card
+  pointer highlights after closing a guide.
+- Recover from an expired Cloudflare Access session by finishing queued local
+  saves and navigating through the access proxy to sign in. Pending workout
+  changes remain on the device and synchronize after login, including retries
+  whose server acknowledgement was interrupted. Repeated authentication
+  failures show a Sign in action instead of continuously redirecting.
+- Render cached workouts without waiting for a slow server; bound API requests
+  and offer safe retries after local storage fails, including failed finishes.
+- Keep workout completion timestamps increasing despite rapid edits or clock
+  changes, and mark workouts finished across Monday midnight in the new week.
+- Validate new workout measurements and counts before saving; prevent two tabs
+  from starting different active workouts on the same device.
+- Preserve confirmed history edits for offline reloads, refresh newer server
+  values, and lock history inputs while saving or disconnected.
+- Validate synchronization acknowledgements before removing pending changes;
+  update failure metadata atomically and reject permanent SQLite constraints
+  without endlessly retrying them.
+- Keep reference data available when optional image caching fails, serialize
+  refreshes, and retain acknowledged catalogue/template changes when refresh
+  fails afterward. Bound generated template-copy and image filenames.
+- Keep Settings usable when optional preference storage is blocked, prevent
+  overlapping poster drops, contain modal keyboard focus, and release timer
+  audio resources when leaving a screen.
+- Wait for pending local writes before activating PWA updates and reloading;
+  verify actual activation and retain the open app when a local save fails.
+- Return proper client errors for malformed JSON and missing assets, and keep
+  generated browser traces out of lint checks. Make date-dependent browser
+  checks deterministic.
+- Update production Zod to `4.6.7` and body-parser to `2.4.0`, resolving
+  [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) and
+  [GHSA-27r3-jxmh-p828](https://github.com/advisories/GHSA-27r3-jxmh-p828).
+  Production packaging also handles fully hoisted workspace dependencies.
+
+These fixes require no SQLite or IndexedDB migration and no data reset. Existing
+stored records and pending synchronization remain intact.
+
+### Upgrade notes
+
+Upgrade the container image to `1.5.1`, keep `/data` and browser site data, and
+reopen the PWA online to accept the update. Pending offline changes synchronize
+after Cloudflare Access login when required. Upgrades crossing `1.2.0` still
+apply its previously approved secondary-muscle cleanup.
+
+### Known limitations
+
+The deployment remains trusted and single-user; simultaneous editing on
+different devices is unsupported. Live Google identity-provider handoff and
+physical Android app-exit behavior require manual verification. Automated
+coverage exercises proxy-expiry responses and the resulting navigation,
+offline data retention, and synchronization recovery.
+
 ## [1.5.0] - 2026-11-19
 
 ### Changed

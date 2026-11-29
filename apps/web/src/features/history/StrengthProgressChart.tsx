@@ -179,7 +179,9 @@ function progressForExercise(
 ): ProgressPoint[] {
   return [...workouts]
     .filter((workout) => workout.status === 'completed')
-    .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
+    .sort(
+      (left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt),
+    )
     .flatMap((workout) => {
       const matchingEntries = workout.exercises.filter(
         (entry) =>

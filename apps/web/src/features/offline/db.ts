@@ -54,6 +54,14 @@ interface SpotterDatabaseSchema extends DBSchema {
 
 let databasePromise: Promise<IDBPDatabase<SpotterDatabaseSchema>> | undefined;
 
+export class ActiveWorkoutConflictError extends Error {
+  constructor() {
+    super(
+      'Another workout is already active on this device. Resume that workout before starting another.',
+    );
+  }
+}
+
 function database() {
   databasePromise ??= openDB<SpotterDatabaseSchema>('spotter-v2', 2, {
     async upgrade(db, oldVersion, _newVersion, transaction) {
@@ -84,6 +92,9 @@ function database() {
         await transaction.objectStore('metadata').delete('referenceRevision');
       }
     },
+  }).catch((error: unknown) => {
+    databasePromise = undefined;
+    throw error;
   });
   return databasePromise;
 }
@@ -98,46 +109,67 @@ export const localRepository = {
       ['workouts', 'outbox', 'metadata'],
       'readwrite',
     );
-    const metadata = transaction.objectStore('metadata');
-    const counter = await metadata.get('nextOutboxSequence');
-    const sequence =
-      typeof counter?.value === 'number' ? counter.value : Date.now();
-    const operation: OutboxRecord = {
-      operationId: crypto.randomUUID(),
-      kind: 'upsert_workout',
-      createdAt: new Date().toISOString(),
-      workout,
-      sequence,
-      attempts: 0,
-      failure: null,
-    };
-    if (
-      completionWeekKey &&
-      workout.status === 'completed' &&
-      workout.templateId &&
-      workout.templateDay != null
-    ) {
-      const progressKey = weekProgressMetadataKey(
-        workout.templateId,
-        completionWeekKey,
-      );
-      const currentProgress = await metadata.get(progressKey);
-      const nextProgress = completeWeekDay(
-        parseWeekProgress(currentProgress?.value),
-        workout.templateDay,
-      );
-      await metadata.put({
-        key: progressKey,
-        value: JSON.stringify(nextProgress),
-      });
+    try {
+      if (workout.status === 'in_progress') {
+        const active = await transaction
+          .objectStore('workouts')
+          .index('by-status')
+          .get('in_progress');
+        if (active && active.id !== workout.id) {
+          transaction.abort();
+          await transaction.done.catch(() => {});
+          throw new ActiveWorkoutConflictError();
+        }
+      }
+      const metadata = transaction.objectStore('metadata');
+      const counter = await metadata.get('nextOutboxSequence');
+      const sequence =
+        typeof counter?.value === 'number' ? counter.value : Date.now();
+      const operation: OutboxRecord = {
+        operationId: crypto.randomUUID(),
+        kind: 'upsert_workout',
+        createdAt: new Date().toISOString(),
+        workout,
+        sequence,
+        attempts: 0,
+        failure: null,
+      };
+      if (
+        completionWeekKey &&
+        workout.status === 'completed' &&
+        workout.templateId &&
+        workout.templateDay != null
+      ) {
+        const progressKey = weekProgressMetadataKey(
+          workout.templateId,
+          completionWeekKey,
+        );
+        const currentProgress = await metadata.get(progressKey);
+        const nextProgress = completeWeekDay(
+          parseWeekProgress(currentProgress?.value),
+          workout.templateDay,
+        );
+        await metadata.put({
+          key: progressKey,
+          value: JSON.stringify(nextProgress),
+        });
+      }
+      await Promise.all([
+        transaction.objectStore('workouts').put(workout),
+        transaction.objectStore('outbox').put(operation),
+        metadata.put({ key: 'nextOutboxSequence', value: sequence + 1 }),
+        transaction.done,
+      ]);
+      return operation;
+    } catch (error) {
+      try {
+        transaction.abort();
+      } catch {
+        /* It may already have aborted. */
+      }
+      await transaction.done.catch(() => {});
+      throw error;
     }
-    await Promise.all([
-      transaction.objectStore('workouts').put(workout),
-      transaction.objectStore('outbox').put(operation),
-      metadata.put({ key: 'nextOutboxSequence', value: sequence + 1 }),
-      transaction.done,
-    ]);
-    return operation;
   },
 
   async activeWorkout(): Promise<Workout | undefined> {
@@ -218,13 +250,68 @@ export const localRepository = {
 
   async fail(operationId: string, failure: OutboxFailure): Promise<void> {
     const db = await database();
-    const record = await db.get('outbox', operationId);
-    if (!record) return;
-    await db.put('outbox', {
-      ...record,
-      attempts: record.attempts + 1,
-      failure,
-    });
+    const transaction = db.transaction('outbox', 'readwrite');
+    const record = await transaction.store.get(operationId);
+    if (record)
+      await transaction.store.put({
+        ...record,
+        attempts: record.attempts + 1,
+        failure,
+      });
+    await transaction.done;
+  },
+
+  async cacheWorkouts(workouts: Workout[]): Promise<void> {
+    const db = await database();
+    const transaction = db.transaction(['workouts', 'outbox'], 'readwrite');
+    const pendingIds = new Set(
+      (await transaction.objectStore('outbox').getAll()).map((record) =>
+        record.kind === 'upsert_workout' ? record.workout.id : record.workoutId,
+      ),
+    );
+    for (const workout of workouts) {
+      if (workout.status !== 'completed' || pendingIds.has(workout.id))
+        continue;
+      const existing = await transaction
+        .objectStore('workouts')
+        .get(workout.id);
+      if (
+        !existing ||
+        Date.parse(existing.updatedAt) <= Date.parse(workout.updatedAt)
+      ) {
+        await transaction.objectStore('workouts').put(workout);
+      }
+    }
+    await transaction.done;
+  },
+
+  async cacheExercise(exercise: Exercise) {
+    await (await database()).put('exercises', exercise);
+  },
+
+  async removeCachedExercise(id: string) {
+    await (await database()).delete('exercises', id);
+  },
+
+  async cacheTemplate(template: WorkoutTemplate) {
+    const db = await database();
+    const transaction = db.transaction('templates', 'readwrite');
+    if (template.isActive) {
+      for (const existing of await transaction.store.getAll()) {
+        if (existing.id !== template.id && existing.isActive)
+          await transaction.store.put({
+            ...existing,
+            isActive: false,
+            activeSince: null,
+          });
+      }
+    }
+    await transaction.store.put(template);
+    await transaction.done;
+  },
+
+  async removeCachedTemplate(id: string) {
+    await (await database()).delete('templates', id);
   },
 
   async referenceRevision(): Promise<number | undefined> {

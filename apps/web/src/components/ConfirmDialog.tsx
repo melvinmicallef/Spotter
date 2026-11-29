@@ -1,5 +1,5 @@
 import { useBackDismiss } from '../shared/use-back-dismiss.js';
-import { useEffect } from 'react';
+import { useModalFocus } from '../shared/use-modal-focus.js';
 
 interface ConfirmDialogProps {
   title: string;
@@ -23,13 +23,7 @@ export function ConfirmDialog({
   closeLabel = 'Cancel deletion',
 }: ConfirmDialogProps) {
   useBackDismiss(onCancel);
-  useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') onCancel();
-    }
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [onCancel]);
+  const dialog = useModalFocus(onCancel);
 
   return (
     <div
@@ -39,6 +33,7 @@ export function ConfirmDialog({
       }}
     >
       <section
+        ref={dialog}
         className="confirm-dialog"
         role="alertdialog"
         aria-modal="true"

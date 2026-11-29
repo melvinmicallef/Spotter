@@ -1,5 +1,6 @@
 import { useBackDismiss } from '../../shared/use-back-dismiss.js';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
+import { useModalFocus } from '../../shared/use-modal-focus.js';
 
 import type {
   CardioMode,
@@ -30,6 +31,8 @@ interface TemplatesViewProps {
   onNavigate: (path: string) => void;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
+  onCommitted?: (template: WorkoutTemplate) => Promise<void>;
+  onDeleteCommitted?: (id: string) => Promise<void>;
 }
 
 export function TemplatesView(props: TemplatesViewProps) {
@@ -44,14 +47,24 @@ export function TemplatesView(props: TemplatesViewProps) {
   async function run<T>(
     action: () => Promise<T>,
     onSuccess?: (result: T) => void,
+    onCommitted?: (result: T) => Promise<void>,
   ) {
+    let result: T;
     try {
-      const result = await action();
-      await props.onRefresh();
-      onSuccess?.(result);
+      result = await action();
     } catch (error) {
       props.onError(
         error instanceof Error ? error.message : 'Template update failed',
+      );
+      return;
+    }
+    await onCommitted?.(result);
+    onSuccess?.(result);
+    try {
+      await props.onRefresh();
+    } catch {
+      props.onError(
+        'Saved, but templates could not refresh. Reconnect to refresh cached data.',
       );
     }
   }
@@ -92,6 +105,7 @@ export function TemplatesView(props: TemplatesViewProps) {
                 }),
               );
             },
+            props.onCommitted,
           )
         }
       />
@@ -127,6 +141,7 @@ export function TemplatesView(props: TemplatesViewProps) {
                   templateId: selectedTemplate.id,
                 }),
               ),
+            props.onCommitted,
           )
         }
       />
@@ -152,11 +167,14 @@ export function TemplatesView(props: TemplatesViewProps) {
             )
           }
           onSetActive={() =>
-            void run(() =>
-              api.updateTemplate(selectedTemplate.id, {
-                ...toInput(selectedTemplate),
-                isActive: true,
-              }),
+            void run(
+              () =>
+                api.updateTemplate(selectedTemplate.id, {
+                  ...toInput(selectedTemplate),
+                  isActive: true,
+                }),
+              undefined,
+              props.onCommitted,
             )
           }
           onDuplicate={() =>
@@ -169,6 +187,7 @@ export function TemplatesView(props: TemplatesViewProps) {
                     templateId: duplicate.id,
                   }),
                 ),
+              props.onCommitted,
             )
           }
           onDelete={() => setDeleteDialogOpen(true)}
@@ -184,6 +203,9 @@ export function TemplatesView(props: TemplatesViewProps) {
               void run(
                 () => api.deleteTemplate(selectedTemplate.id),
                 () => props.onNavigate(pathForTemplate({ kind: 'list' })),
+                () =>
+                  props.onDeleteCommitted?.(selectedTemplate.id) ??
+                  Promise.resolve(),
               );
             }}
           />
@@ -715,6 +737,7 @@ function TemplateEditor({
                   <button
                     className="secondary full"
                     type="button"
+                    disabled={draft.exercises.length >= 100}
                     aria-label={`Add exercise to ${day.label}`}
                     onClick={() => setPickerDay(day.value)}
                   >
@@ -739,26 +762,30 @@ function TemplateEditor({
                 ).length
               }
               onAdd={(exercise) =>
-                setDraft((current) => ({
-                  ...current,
-                  exercises: [
-                    ...current.exercises,
-                    {
-                      exerciseId: exercise.id,
-                      dayOfWeek: pickerDay,
-                      targetSets: null,
-                      targetReps: null,
-                      targetDurationSeconds: null,
-                      cardioMode: 'duration',
-                      intervalPrepSeconds: null,
-                      intervalWorkSeconds: null,
-                      intervalRestSeconds: null,
-                      intervalIterations: null,
-                      targetDistance: null,
-                      targetDistanceUnit: 'km',
-                    },
-                  ],
-                }))
+                setDraft((current) =>
+                  current.exercises.length >= 100
+                    ? current
+                    : {
+                        ...current,
+                        exercises: [
+                          ...current.exercises,
+                          {
+                            exerciseId: exercise.id,
+                            dayOfWeek: pickerDay,
+                            targetSets: null,
+                            targetReps: null,
+                            targetDurationSeconds: null,
+                            cardioMode: 'duration',
+                            intervalPrepSeconds: null,
+                            intervalWorkSeconds: null,
+                            intervalRestSeconds: null,
+                            intervalIterations: null,
+                            targetDistance: null,
+                            targetDistanceUnit: 'km',
+                          },
+                        ],
+                      },
+                )
               }
               onClose={() => setPickerDay(undefined)}
             />
@@ -808,16 +835,9 @@ function SwapDaysDialog({
   onSwap: (firstDay: DayOfWeek, secondDay: DayOfWeek) => void;
 }) {
   useBackDismiss(onClose);
+  const dialog = useModalFocus(onClose);
   const [firstDay, setFirstDay] = useState<DayOfWeek | ''>('');
   const [secondDay, setSecondDay] = useState<DayOfWeek | ''>('');
-
-  useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose();
-    }
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [onClose]);
 
   return (
     <div
@@ -828,6 +848,7 @@ function SwapDaysDialog({
     >
       <section
         className="confirm-dialog swap-days-dialog"
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="swap-days-title"

@@ -1,4 +1,4 @@
-ARG APP_VERSION=1.5.0
+ARG APP_VERSION=1.5.1
 ARG GIT_COMMIT=unknown
 
 FROM node:24-bookworm-slim AS build
@@ -19,7 +19,8 @@ COPY apps apps
 COPY packages packages
 RUN npm run build \
   && rm -rf node_modules apps/*/node_modules packages/*/node_modules \
-  && npm ci --omit=dev --workspaces --include-workspace-root
+  && npm ci --omit=dev --workspaces --include-workspace-root \
+  && mkdir -p apps/server/node_modules packages/shared/node_modules
 
 FROM node:24-bookworm-slim AS runtime
 

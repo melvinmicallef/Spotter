@@ -252,12 +252,14 @@ test('records typed sets, previous values, and an audible interval timer', async
   await templateCard
     .getByRole('button', { name: 'Save weekly template' })
     .click();
+  await expect(page).toHaveURL(/\/templates\/[0-9a-f-]+$/);
   const savedTemplatesResponse = await request.get('/api/templates');
   expect(savedTemplatesResponse.ok()).toBe(true);
   const savedTemplates = (await savedTemplatesResponse.json()) as Array<{
     name: string;
     exercises: Array<{
       exerciseName: string;
+      dayOfWeek: number;
       cardioMode: string;
       intervalPrepSeconds: number | null;
       intervalWorkSeconds: number | null;
@@ -268,7 +270,9 @@ test('records typed sets, previous values, and an audible interval timer', async
   }>;
   const savedInterval = savedTemplates
     .find((template) => template.name === templateName)
-    ?.exercises.find((entry) => entry.exerciseName === cardioName);
+    ?.exercises.find(
+      (entry) => entry.exerciseName === cardioName && entry.dayOfWeek === today,
+    );
   expect(savedInterval).toMatchObject({
     cardioMode: 'interval',
     intervalPrepSeconds: null,

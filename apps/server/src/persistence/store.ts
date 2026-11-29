@@ -417,7 +417,11 @@ export class SpotterStore {
     return this.database
       .prepare('SELECT * FROM workout_sessions ORDER BY started_at DESC')
       .all()
-      .map((row) => this.mapWorkout(row as Row));
+      .map((row) => this.mapWorkout(row as Row))
+      .sort(
+        (left, right) =>
+          Date.parse(right.startedAt) - Date.parse(left.startedAt),
+      );
   }
 
   getWorkout(id: string): Workout {
@@ -624,7 +628,17 @@ export class SpotterStore {
           status: 'duplicate' as const,
         };
       if (operation.kind === 'upsert_workout') {
-        this.upsertWorkout(operation.workout);
+        try {
+          this.upsertWorkout(operation.workout);
+        } catch (error) {
+          if (isSqliteConstraint(error))
+            throw new AppError(
+              409,
+              'INVALID_WORKOUT',
+              'Workout entries and sets must have unique IDs and positions and belong to this workout.',
+            );
+          throw error;
+        }
       } else {
         this.database
           .prepare('DELETE FROM workout_sessions WHERE id = ?')
@@ -943,7 +957,8 @@ export class SpotterStore {
              WHERE exercise_id = ?
                AND (target_duration_seconds IS NOT NULL OR target_distance IS NOT NULL
                  OR interval_prep_seconds IS NOT NULL OR interval_work_seconds IS NOT NULL
-                 OR interval_rest_seconds IS NOT NULL OR interval_iterations IS NOT NULL)
+                 OR interval_rest_seconds IS NOT NULL OR interval_iterations IS NOT NULL
+                 OR cardio_mode = 'interval')
              LIMIT 1`,
       )
       .get(id);
@@ -989,7 +1004,11 @@ export class SpotterStore {
     const existing = this.database
       .prepare('SELECT updated_at FROM workout_sessions WHERE id = ?')
       .get(workout.id) as { updated_at: string } | undefined;
-    if (existing && existing.updated_at >= workout.updatedAt) return;
+    if (
+      existing &&
+      Date.parse(existing.updated_at) >= Date.parse(workout.updatedAt)
+    )
+      return;
 
     const templateExists = workout.templateId
       ? this.database
@@ -1092,14 +1111,16 @@ export class SpotterStore {
   }
 
   private availableTemplateCopyName(name: string): string {
-    let copy = `${name} copy`;
+    const copyName = (suffix: string) =>
+      `${name.slice(0, 100 - suffix.length).trimEnd()}${suffix}`;
+    let copy = copyName(' copy');
     let suffix = 2;
     while (
       this.database
         .prepare('SELECT 1 FROM workout_templates WHERE name = ?')
         .get(copy)
     ) {
-      copy = `${name} copy ${suffix++}`;
+      copy = copyName(` copy ${suffix++}`);
     }
     return copy;
   }

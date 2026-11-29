@@ -44,6 +44,70 @@ describe('catalogue, templates, and synchronization API', () => {
     rmSync(mediaPath, { recursive: true, force: true });
   });
 
+  it('rejects permanent snapshot constraints per operation without losing the rest of the batch', async () => {
+    const now = new Date().toISOString();
+    const base: Workout = {
+      id: randomUUID(),
+      templateId: null,
+      templateDay: null,
+      name: 'Constraint test',
+      status: 'completed',
+      startedAt: now,
+      completedAt: now,
+      notes: null,
+      updatedAt: now,
+      exercises: [],
+    };
+    const entry = {
+      id: randomUUID(),
+      exerciseId: null,
+      exerciseName: 'Synthetic duplicate',
+      exerciseType: 'strength' as const,
+      referenceUrl: null,
+      position: 0,
+      notes: null,
+      targetSets: null,
+      targetReps: null,
+      targetDurationSeconds: null,
+      targetDistance: null,
+      targetDistanceUnit: 'km' as const,
+      sets: [],
+    };
+    const rejectedId = randomUUID();
+    const appliedId = randomUUID();
+    const response = await request(app)
+      .post('/api/sync')
+      .send({
+        operations: [
+          {
+            operationId: rejectedId,
+            kind: 'upsert_workout',
+            createdAt: now,
+            workout: {
+              ...base,
+              exercises: [entry, { ...entry, id: randomUUID() }],
+            },
+          },
+          {
+            operationId: appliedId,
+            kind: 'upsert_workout',
+            createdAt: now,
+            workout: { ...base, id: randomUUID() },
+          },
+        ],
+      })
+      .expect(200);
+    expect(response.body.results).toMatchObject([
+      {
+        operationId: rejectedId,
+        status: 'rejected',
+        error: { code: 'INVALID_WORKOUT' },
+      },
+      { operationId: appliedId, status: 'applied' },
+    ]);
+    expect(store.listWorkouts()).toHaveLength(1);
+  });
+
   it('uses the built-in muscle hierarchy when managing exercises and templates', async () => {
     const exerciseId = randomUUID();
     const templateId = randomUUID();

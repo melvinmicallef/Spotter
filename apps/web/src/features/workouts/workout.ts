@@ -8,6 +8,8 @@ import type {
 } from '@spotter/shared';
 
 import { weekdayName } from '../../shared/weekdays.js';
+import { workoutExerciseSchema, workoutSetSchema } from '@spotter/shared';
+import { MAX_WORKOUT_EXERCISES, MAX_WORKOUT_SETS } from './limits.js';
 
 export function createWorkout(
   template: WorkoutTemplate,
@@ -34,6 +36,8 @@ export function createWorkout(
     updatedAt: now,
     exercises: entries.map((entry, position) => {
       const cardioMode = entry.cardioMode ?? 'duration';
+      const interval =
+        entry.exerciseType === 'cardio' && cardioMode === 'interval';
       const previousInterval =
         entry.exerciseType === 'cardio' && cardioMode === 'interval'
           ? previousIntervalExecution(entry, previousWorkouts)
@@ -50,22 +54,18 @@ export function createWorkout(
         targetReps: entry.targetReps,
         targetDurationSeconds: entry.targetDurationSeconds,
         cardioMode,
-        intervalPrepSeconds:
-          cardioMode === 'interval'
-            ? (previousInterval?.intervalPrepSeconds ?? 0)
-            : null,
-        intervalWorkSeconds:
-          cardioMode === 'interval'
-            ? (previousInterval?.intervalWorkSeconds ?? 30)
-            : null,
-        intervalRestSeconds:
-          cardioMode === 'interval'
-            ? (previousInterval?.intervalRestSeconds ?? 30)
-            : null,
-        intervalIterations:
-          cardioMode === 'interval'
-            ? (previousInterval?.intervalIterations ?? 8)
-            : null,
+        intervalPrepSeconds: interval
+          ? (previousInterval?.intervalPrepSeconds ?? 0)
+          : null,
+        intervalWorkSeconds: interval
+          ? (previousInterval?.intervalWorkSeconds ?? 30)
+          : null,
+        intervalRestSeconds: interval
+          ? (previousInterval?.intervalRestSeconds ?? 30)
+          : null,
+        intervalIterations: interval
+          ? (previousInterval?.intervalIterations ?? 8)
+          : null,
         targetDistance: cardioMode === 'interval' ? null : entry.targetDistance,
         targetDistanceUnit: entry.targetDistanceUnit,
         completed: false,
@@ -87,7 +87,9 @@ function previousIntervalExecution(
 ): WorkoutExercise | undefined {
   const previousEntries = previousWorkouts
     .filter((workout) => workout.status === 'completed')
-    .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+    .sort(
+      (left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt),
+    )
     .flatMap((workout) => workout.exercises)
     .filter(
       (exercise) =>
@@ -123,13 +125,19 @@ export function updateIntervalSettings(
     >
   >,
 ): Workout {
-  return updateExercise(workout, workoutExerciseId, (exercise) => ({
-    ...exercise,
-    ...patch,
-  }));
+  return updateExercise(workout, workoutExerciseId, (exercise) => {
+    const next = { ...exercise, ...patch };
+    if (!workoutExerciseSchema.safeParse(next).success)
+      throw new Error(
+        'Enter whole-number interval settings within the supported limits.',
+      );
+    return next;
+  });
 }
 
 export function addExercise(workout: Workout, exercise: Exercise): Workout {
+  if (workout.exercises.length >= MAX_WORKOUT_EXERCISES)
+    throw new Error('A workout can contain at most 200 exercises.');
   const entry: WorkoutExercise = {
     id: crypto.randomUUID(),
     exerciseId: exercise.id,
@@ -212,10 +220,14 @@ export function moveExercise(
 }
 
 export function addSet(workout: Workout, workoutExerciseId: string): Workout {
-  return updateExercise(workout, workoutExerciseId, (exercise) => ({
-    ...exercise,
-    sets: [...exercise.sets, createSet(exercise.sets.length)],
-  }));
+  return updateExercise(workout, workoutExerciseId, (exercise) => {
+    if (exercise.sets.length >= MAX_WORKOUT_SETS)
+      throw new Error('An exercise can contain at most 200 sets.');
+    return {
+      ...exercise,
+      sets: [...exercise.sets, createSet(exercise.sets.length)],
+    };
+  });
 }
 
 export function updateSet(
@@ -227,9 +239,17 @@ export function updateSet(
   return updateExercise(workout, workoutExerciseId, (exercise) => ({
     ...exercise,
     sets: exercise.sets.map((set) =>
-      set.id === setId ? { ...set, ...patch } : set,
+      set.id === setId ? validatedSet({ ...set, ...patch }) : set,
     ),
   }));
+}
+
+function validatedSet(set: WorkoutSet): WorkoutSet {
+  if (!workoutSetSchema.safeParse(set).success)
+    throw new Error(
+      'Enter non-negative values within the supported limits, using whole numbers for repetitions and seconds.',
+    );
+  return set;
 }
 
 export function removeSet(
@@ -280,13 +300,12 @@ export function finishWorkout(workout: Workout): Workout {
     }
     return exercise;
   });
-  return {
+  return touch({
     ...workout,
     exercises,
     status: 'completed',
     completedAt: now,
-    updatedAt: now,
-  };
+  });
 }
 
 function createSet(position: number): WorkoutSet {

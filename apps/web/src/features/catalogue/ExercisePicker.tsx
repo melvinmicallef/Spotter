@@ -1,5 +1,6 @@
 import { useBackDismiss } from '../../shared/use-back-dismiss.js';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useModalFocus } from '../../shared/use-modal-focus.js';
 
 import type { Exercise } from '@spotter/shared';
 import {
@@ -23,6 +24,7 @@ export function ExercisePicker({
   selectionMode?: 'single' | 'multiple';
 }) {
   useBackDismiss(onClose);
+  const dialog = useModalFocus(onClose);
   const selectionMade = useRef(false);
   const [nameFilter, setNameFilter] = useState('');
   const [muscleFilter, setMuscleFilter] = useState('');
@@ -45,14 +47,6 @@ export function ExercisePicker({
         exercise.muscles.some((muscle) => muscle.id === muscleFilter)),
   );
 
-  useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose();
-    }
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [onClose]);
-
   return (
     <div
       className="modal-backdrop"
@@ -61,6 +55,7 @@ export function ExercisePicker({
       }}
     >
       <section
+        ref={dialog}
         className="exercise-picker"
         role="dialog"
         aria-modal="true"

@@ -28,10 +28,13 @@ export function SettingsView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
   const [savingPoster, setSavingPoster] = useState(false);
+  const posterInFlight = useRef(false);
   const [removePosterOpen, setRemovePosterOpen] = useState(false);
   const [posterError, setPosterError] = useState<string | null>(null);
 
   function savePoster(file: File | null) {
+    if (!online || posterInFlight.current) return;
+    posterInFlight.current = true;
     setSavingPoster(true);
     setPosterError(null);
     void onChangeStretchingPoster(file)
@@ -42,11 +45,14 @@ export function SettingsView({
             : 'The stretching poster could not be saved.',
         ),
       )
-      .finally(() => setSavingPoster(false));
+      .finally(() => {
+        posterInFlight.current = false;
+        setSavingPoster(false);
+      });
   }
 
   function handlePosterFile(file?: File) {
-    if (!file) return;
+    if (!file || !online || posterInFlight.current) return;
     const allowedTypes = ['image/gif', 'image/png', 'image/jpeg'];
     if (!allowedTypes.includes(file.type)) {
       setPosterError('Choose a GIF, PNG, or JPEG image.');

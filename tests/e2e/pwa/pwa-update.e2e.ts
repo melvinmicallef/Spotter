@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { DayOfWeek } from '@spotter/shared';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { holdWorkoutWrites, releaseWorkoutWrites } from '../helpers/audit.js';
 
 test('offers a waiting service-worker update without losing an active workout', async ({
   page,
@@ -69,7 +70,7 @@ test('offers a waiting service-worker update without losing an active workout', 
         });
         self.addEventListener('message', (event) => {
           if (event.data && event.data.type === 'SKIP_WAITING') {
-            self.skipWaiting();
+            event.waitUntil(self.skipWaiting());
           }
         });
       `,
@@ -86,10 +87,50 @@ test('offers a waiting service-worker update without losing an active workout', 
       )
       .toBe(true);
     await expect(page.getByText('An update is ready.')).toBeVisible();
+    await page.evaluate(() => {
+      const original = IDBObjectStore.prototype.put;
+      Object.assign(window, { auditFailSave: true });
+      IDBObjectStore.prototype.put = function (...args) {
+        if (
+          this.name === 'workouts' &&
+          (window as Window & { auditFailSave: boolean }).auditFailSave
+        )
+          throw new DOMException(
+            'Synthetic write failure',
+            'QuotaExceededError',
+          );
+        return original.apply(this, args);
+      };
+    });
+    await page.getByLabel(`${exerciseName} weight set 1`).fill('64');
+    await expect(
+      page.getByRole('button', { name: 'Retry saving workout', exact: true }),
+    ).toBeEnabled();
+    await expect(page.locator('main > .notice')).toContainText(
+      'could not be saved',
+    );
     await page.getByRole('button', { name: 'Update now' }).click();
+    await expect(page.locator('.update-banner [role="alert"]')).toContainText(
+      'Save your workout changes before updating',
+    );
+    await page.evaluate(() => {
+      (window as Window & { auditFailSave: boolean }).auditFailSave = false;
+    });
+    await holdWorkoutWrites(page);
+    await page.getByLabel(`${exerciseName} weight set 1`).fill('66');
+    await page.getByRole('button', { name: 'Update now' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Update now' }),
+    ).toBeDisabled();
+    await expect(page.getByLabel(`${exerciseName} weight set 1`)).toHaveValue(
+      '66',
+    );
+    const reloaded = page.waitForEvent('load');
+    await releaseWorkoutWrites(page);
+    await reloaded;
 
     await expect(page.getByLabel(`${exerciseName} weight set 1`)).toHaveValue(
-      '60',
+      '66',
     );
     await expect(
       page.getByLabel(`${exerciseName} repetitions set 1`),
@@ -100,6 +141,7 @@ test('offers a waiting service-worker update without losing an active workout', 
       }),
     ).toBeVisible();
   } finally {
+    await releaseWorkoutWrites(page).catch(() => {});
     await writeFile(workerPath, existingWorker);
   }
 });

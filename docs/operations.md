@@ -11,6 +11,28 @@ port `3000`.
 The initial application has no built-in authentication. Run it on a trusted
 network or place an authenticating TLS reverse proxy in front of it.
 
+### Expired proxy sessions
+
+When Cloudflare Access expires, Spotter saves queued workout changes locally
+before sending the browser through login. Its login navigation bypasses the
+cached PWA shell so it reaches the proxy. After signing in, the same browser
+resumes syncing pending changes automatically. Active and finished offline
+workouts and pending cancellations remain on the device until acknowledged;
+an interrupted acknowledgement is safe to retry without duplication.
+
+If authentication still fails after returning, Spotter shows **Sign in** and
+continues saving workouts on the device instead of repeatedly redirecting.
+Reconnect before using that action. Ordinary connectivity failures do not
+trigger login. Keep browser site data throughout recovery: the server does not
+yet have unsynchronized changes. A failed local save blocks automatic login
+navigation; retry saving the change before leaving the app. Catalogue and
+template drafts are online-only and are not restored after login navigation.
+
+The recovery behavior requires the updated application and service worker;
+accept the PWA update while online. Proxy configurations must preserve the
+`X-Requested-With` request header and return `401` for expired API sessions.
+See [Cloudflare's AJAX session guidance](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#ajax).
+
 ## Start with Docker Compose
 
 ```bash
@@ -44,7 +66,7 @@ clear IndexedDB or other site data stored in a browser profile.
 | `PORT`          | `3000`                 | HTTP listen port inside the container    |
 | `DATABASE_PATH` | `/data/spotter.sqlite` | Canonical SQLite file                    |
 | `MEDIA_PATH`    | `/data/media`          | Uploaded GIF/PNG/JPEG exercise images    |
-| `APP_VERSION`   | `1.5.0`                | Version exposed by `/api/version`        |
+| `APP_VERSION`   | `1.5.1`                | Version exposed by `/api/version`        |
 | `GIT_COMMIT`    | `unknown`              | Build revision exposed by `/api/version` |
 | `WEB_DIST_PATH` | bundled client         | Optional compiled-client override        |
 
@@ -69,7 +91,7 @@ the workout history before discarding the previous copy.
 
 ## Upgrade
 
-Upgrading from `1.2.0` to `1.5.0` adds no database or browser-store migration.
+Upgrading from `1.2.0` to `1.5.1` adds no database or browser-store migration.
 Keep `/data` and browser site data; exercise records, templates, workout history,
 and pending synchronization are unchanged. Reopen the PWA online for the new UI.
 
@@ -109,6 +131,21 @@ Do not downgrade across a database migration unless release notes explicitly
 state that the older image understands the newer schema.
 
 ## Known limitations
+
+If local workout storage cannot open, use **Retry opening local data**. If a
+workout write fails, keep the app open and use **Retry saving workout**; failed
+finishes can be retried from Today. Login and application updates wait for local
+saves, and leaving with pending or failed changes can trigger a browser prompt.
+Do not clear site data to resolve these messages. Theme/unit storage is optional
+and falls back to the current in-memory preference if browser storage is denied.
+
+API requests time out after 30 seconds. Workout synchronization retains its
+operation IDs and retries transient failures; invalid acknowledgements retain
+all pending changes. Permanent invalid workout constraints are reported for
+attention rather than retried as server outages. Confirmed history values are
+cached for offline viewing, including history first loaded from another device.
+Simultaneous editing of the same workout in multiple tabs remains unsupported;
+starting a second active workout in another tab is prevented.
 
 - One active workout is supported per device.
 - Simultaneous editing of the same workout on multiple devices is unsupported.

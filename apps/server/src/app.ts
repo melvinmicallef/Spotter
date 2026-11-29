@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import express from 'express';
@@ -61,6 +61,23 @@ export function createApp(config: AppConfig, dependencies: AppDependencies) {
     });
   });
 
+  const webDist = config.WEB_DIST_PATH
+    ? resolve(config.WEB_DIST_PATH)
+    : resolve(moduleDirectory, '../../web/dist');
+
+  if (existsSync(webDist)) {
+    app.use(express.static(webDist));
+    app.get('*path', (request, response) => {
+      if (extname(request.path) || request.path.startsWith('/assets/')) {
+        response
+          .status(404)
+          .json({ error: { code: 'NOT_FOUND', message: 'Asset not found' } });
+        return;
+      }
+      response.sendFile(resolve(webDist, 'index.html'));
+    });
+  }
+
   app.use(
     (
       error: unknown,
@@ -93,12 +110,41 @@ export function createApp(config: AppConfig, dependencies: AppDependencies) {
         typeof error === 'object' &&
         error !== null &&
         'type' in error &&
+        error.type === 'entity.parse.failed'
+      ) {
+        response.status(400).json({
+          error: {
+            code: 'INVALID_JSON',
+            message: 'The request body must contain valid JSON',
+          },
+        });
+        return;
+      }
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'type' in error &&
         error.type === 'entity.too.large'
       ) {
         response.status(413).json({
           error: {
             code: 'PAYLOAD_TOO_LARGE',
             message: 'The request body exceeds the allowed size',
+          },
+        });
+        return;
+      }
+      if (
+        error instanceof Error &&
+        'status' in error &&
+        (error.status === 400 || error.status === 415) &&
+        'expose' in error &&
+        error.expose === true
+      ) {
+        response.status(error.status).json({
+          error: {
+            code: 'INVALID_REQUEST_BODY',
+            message: 'The request body could not be read',
           },
         });
         return;
@@ -111,17 +157,6 @@ export function createApp(config: AppConfig, dependencies: AppDependencies) {
       });
     },
   );
-
-  const webDist = config.WEB_DIST_PATH
-    ? resolve(config.WEB_DIST_PATH)
-    : resolve(moduleDirectory, '../../web/dist');
-
-  if (existsSync(webDist)) {
-    app.use(express.static(webDist));
-    app.get('*path', (_request, response) =>
-      response.sendFile(resolve(webDist, 'index.html')),
-    );
-  }
 
   return app;
 }

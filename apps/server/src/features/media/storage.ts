@@ -42,14 +42,19 @@ export class MediaStorage {
   ): string {
     const extension = IMAGE_EXTENSIONS[mimeType];
     const fallback = `exercise.${extension}`;
-    const name = basename(value?.trim() || fallback).slice(0, 255);
+    const name = basename(value?.trim().replace(/\\/g, '/') || fallback);
     const acceptedExtensions =
       mimeType === 'image/jpeg' ? ['.jpg', '.jpeg'] : [`.${extension}`];
-    return acceptedExtensions.some((suffix) =>
+    const matchedExtension = acceptedExtensions.find((suffix) =>
       name.toLowerCase().endsWith(suffix),
-    )
-      ? name
-      : `${name}.${extension}`;
+    );
+    const suffix = matchedExtension
+      ? name.slice(-matchedExtension.length)
+      : `.${extension}`;
+    const stem = matchedExtension
+      ? name.slice(0, -matchedExtension.length)
+      : name;
+    return `${stem.slice(0, 255 - suffix.length)}${suffix}`;
   }
 
   private path(id: string, mimeType: SupportedImageMimeType): string {

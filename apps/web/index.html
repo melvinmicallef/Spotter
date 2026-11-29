@@ -9,7 +9,10 @@
     <title>Spotter</title>
     <script>
       (() => {
-        const stored = localStorage.getItem('spotter-theme');
+        let stored = null;
+        try {
+          stored = localStorage.getItem('spotter-theme');
+        } catch {}
         const theme =
           stored === 'dark' || stored === 'light'
             ? stored

@@ -26,6 +26,8 @@ interface ExercisesViewProps {
   onNavigate: (path: string) => void;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
+  onCommitted?: (exercise: Exercise) => Promise<void>;
+  onDeleteCommitted?: (id: string) => Promise<void>;
 }
 
 export function ExercisesView(props: ExercisesViewProps) {
@@ -62,14 +64,24 @@ export function ExercisesView(props: ExercisesViewProps) {
   async function run<T>(
     action: () => Promise<T>,
     onSuccess?: (result: T) => void,
+    onCommitted?: (result: T) => Promise<void>,
   ) {
+    let result: T;
     try {
-      const result = await action();
-      await props.onRefresh();
-      onSuccess?.(result);
+      result = await action();
     } catch (error) {
       props.onError(
         error instanceof Error ? error.message : 'Exercise update failed',
+      );
+      return;
+    }
+    await onCommitted?.(result);
+    onSuccess?.(result);
+    try {
+      await props.onRefresh();
+    } catch {
+      props.onError(
+        'Saved, but the catalogue could not refresh. Reconnect to refresh cached data.',
       );
     }
   }
@@ -114,6 +126,7 @@ export function ExercisesView(props: ExercisesViewProps) {
                   exerciseId: createdExercise.id,
                 }),
               ),
+            props.onCommitted,
           )
         }
       />
@@ -176,6 +189,7 @@ export function ExercisesView(props: ExercisesViewProps) {
                   exerciseId: selectedExercise.id,
                 }),
               ),
+            props.onCommitted,
           )
         }
       />
@@ -213,6 +227,9 @@ export function ExercisesView(props: ExercisesViewProps) {
               void run(
                 () => api.deleteExercise(selectedExercise.id),
                 () => props.onNavigate(pathForExercise({ kind: 'list' })),
+                () =>
+                  props.onDeleteCommitted?.(selectedExercise.id) ??
+                  Promise.resolve(),
               );
             }}
           />

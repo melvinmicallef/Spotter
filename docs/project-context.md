@@ -18,7 +18,7 @@ The repository is public at `https://github.com/melvinmicallef/spotter`.
   management, typed and offline workouts, synchronization, PWA packaging,
   container delivery, and CI/release automation are present
 - First release: `0.1.0` (`v0.1.0`)
-- Current release: `1.5.0` (`v1.5.0`)
+- Current release: `1.5.1` (`v1.5.1`)
 - Planned image: `ghcr.io/melvinmicallef/spotter`
 - Current documents: product specification, architecture, implementation plan,
   this handoff, and repository agent instructions
@@ -122,7 +122,7 @@ workflow; a dependent job calls the publisher only after validation succeeds
 and confirms the tag still references the validated commit. Manual dispatch
 runs the same checks before publishing.
 
-The first release was `v0.1.0`; `v1.5.0` is the current release version. A stable
+The first release was `v0.1.0`; `v1.5.1` is the current release version. A stable
 semantic-version tag publishes exact, minor, and `latest`
 image tags. A prerelease such as `v0.2.0-beta.1` publishes only its exact tag.
 A manually dispatched build uses an explicit tag or a collision-safe
@@ -171,7 +171,7 @@ introduced without replacing the workout model or synchronization core.
   startup rejects unknown or altered migration histories.
 - `idb` provides the browser repository boundary. Workout and outbox changes
   share one transaction; synchronization is serialized and idempotent.
-- The current `1.5.0` product contract includes one active workout per device,
+- The current `1.5.1` product contract includes one active workout per device,
   strength/calisthenics/cardio types, ISO-weekday templates with optional named
   days and full day swaps that move exercises, targets, and names together,
   any unfinished day selectable with today as the default, device-local
@@ -230,6 +230,27 @@ closing remains platform-controlled; older browsers without Navigation API
 support can retain pre-update history before the new root.
 See [1.5.0 release verification](releases/1.5.0.md) for publication status.
 Continue with the open product decisions after this release.
+
+Release `v1.5.1`: Cloudflare Access session expiry now triggers login after pending
+local workout writes finish. Login bypasses the service-worker shell cache;
+workouts and outbox operations survive and resume syncing after return. A
+per-tab cooldown prevents automatic redirect loops and leaves an explicit Sign
+in action. Network errors keep normal offline behavior. This changes no
+database schema or API payload and requires no migration.
+
+The application-wide audit also fixes completion timestamp/week
+boundaries, failed-save recovery, stalled startup, numeric bounds, multi-tab
+starts, malformed sync acknowledgements, atomic failure reporting, offline
+history caching, catalogue refresh races, copy/upload name bounds, modal focus,
+poster drops, optional preferences, audio cleanup, API error handling, and PWA
+activation. Worker registration is explicit and waits for local saves before
+activation/reload. Existing schemas and data are preserved. Regression coverage
+lives in the feature unit tests and `tests/e2e/audit`; the temporary audit
+ledger was removed after all recorded fixes passed validation.
+Production Zod is updated to `4.6.7` and the body-parser lockfile dependency to
+`2.4.0` to resolve their previously documented advisories. Docker packaging
+supports their hoisted workspace layout.
+See [1.5.1 release verification](releases/1.5.1.md) for publication status.
 
 ## Starter prompt for a new AI chat
 

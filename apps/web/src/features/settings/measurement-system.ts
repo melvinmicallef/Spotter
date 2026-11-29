@@ -9,18 +9,26 @@ export const MEASUREMENT_SYSTEM_STORAGE_KEY = 'spotter-measurement-system';
 const LEGACY_WEIGHT_UNIT_STORAGE_KEY = 'spotter-weight-unit';
 
 export function initialMeasurementSystem(): MeasurementSystem {
-  const savedSystem = localStorage.getItem(MEASUREMENT_SYSTEM_STORAGE_KEY);
-  if (savedSystem === 'imperial') return 'imperial';
-  if (savedSystem === 'metric') return 'metric';
+  try {
+    const savedSystem = localStorage.getItem(MEASUREMENT_SYSTEM_STORAGE_KEY);
+    if (savedSystem === 'imperial') return 'imperial';
+    if (savedSystem === 'metric') return 'metric';
 
-  // Keep an existing pounds preference when upgrading from the weight-only setting.
-  return localStorage.getItem(LEGACY_WEIGHT_UNIT_STORAGE_KEY) === 'lb'
-    ? 'imperial'
-    : 'metric';
+    // Keep an existing pounds preference when upgrading from the weight-only setting.
+    return localStorage.getItem(LEGACY_WEIGHT_UNIT_STORAGE_KEY) === 'lb'
+      ? 'imperial'
+      : 'metric';
+  } catch {
+    return 'metric';
+  }
 }
 
 export function applyMeasurementSystem(system: MeasurementSystem) {
-  localStorage.setItem(MEASUREMENT_SYSTEM_STORAGE_KEY, system);
+  try {
+    localStorage.setItem(MEASUREMENT_SYSTEM_STORAGE_KEY, system);
+  } catch {
+    // Preferences remain usable in memory when optional storage is blocked.
+  }
 }
 
 export function weightUnitFor(system: MeasurementSystem): WeightUnit {

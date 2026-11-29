@@ -1,19 +1,25 @@
 interface StatusBarProps {
   online: boolean;
+  networkOnline: boolean;
   pending: number;
   syncing: boolean;
   syncError: string | null;
   syncErrorDetails?: unknown;
   onRetry: () => void;
+  authenticationRequired: boolean;
+  onSignIn: () => void;
 }
 
 export function StatusBar({
   online,
+  networkOnline,
   pending,
   syncing,
   syncError,
   syncErrorDetails,
   onRetry,
+  authenticationRequired,
+  onSignIn,
 }: StatusBarProps) {
   return (
     <div
@@ -22,10 +28,22 @@ export function StatusBar({
     >
       <span className="status-dot" aria-hidden="true" />
       <span>
-        {online
-          ? 'Online'
-          : 'Offline or server unavailable — workouts still save on this device'}
+        {authenticationRequired
+          ? 'Sign in required — workouts still save on this device'
+          : online
+            ? 'Online'
+            : 'Offline or server unavailable — workouts still save on this device'}
       </span>
+      {authenticationRequired && (
+        <button
+          className="text-button"
+          type="button"
+          onClick={onSignIn}
+          disabled={!networkOnline}
+        >
+          Sign in
+        </button>
+      )}
       {online && (
         <button
           className="sync-button"
@@ -50,7 +68,7 @@ export function StatusBar({
           {pending} change{pending === 1 ? '' : 's'} waiting
         </span>
       )}
-      {syncError && (
+      {syncError && !authenticationRequired && (
         <span className="sync-error" role="alert">
           <span>{syncError}</span>
           {syncErrorDetails != null && (

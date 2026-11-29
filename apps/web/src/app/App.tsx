@@ -10,7 +10,15 @@ import type {
 } from '@spotter/shared';
 import { exerciseMediaSchema } from '@spotter/shared';
 
-import { api } from '../shared/api.js';
+import {
+  ApiClientError,
+  api,
+  onAuthenticationRequired,
+} from '../shared/api.js';
+import {
+  canAutomaticallySignIn,
+  navigateToSignIn,
+} from '../shared/authentication.js';
 import { ExercisesView } from '../features/catalogue/CatalogueView.js';
 import { HistoryView } from '../features/history/HistoryView.js';
 import { MusclesView } from '../features/catalogue/MusclesView.js';
@@ -22,12 +30,18 @@ import { WorkoutView } from '../features/workouts/WorkoutView.js';
 import { localRepository } from '../features/offline/db.js';
 import { pathForView, viewFromPath, type View } from '../shared/routes.js';
 import { appNavigation } from '../shared/app-navigation.js';
+import { registerNavigationGuard } from '../shared/navigation-guard.js';
+import { ActiveWorkoutConflictError } from '../features/offline/db.js';
 import {
   isoWeekKey,
   nextAvailableDay,
   type WeekProgress,
 } from '../features/workouts/schedule.js';
-import { drainOutbox, refreshReferences } from '../features/offline/sync.js';
+import {
+  drainOutbox,
+  refreshReferences,
+  updateCachedReferences,
+} from '../features/offline/sync.js';
 import { applyTheme, initialTheme } from '../features/settings/theme.js';
 import type { Theme } from '../features/settings/theme.js';
 import {
@@ -66,6 +80,8 @@ export function App() {
   const weightUnit = weightUnitFor(measurementSystem);
   const distanceUnit = distanceUnitFor(measurementSystem);
   const [online, setOnline] = useState(() => navigator.onLine);
+  const [networkOnline, setNetworkOnline] = useState(() => navigator.onLine);
+  const [authenticationRequired, setAuthenticationRequired] = useState(false);
   const [activeWorkout, setActiveWorkout] = useState<Workout>();
   const [localWorkouts, setLocalWorkouts] = useState<Workout[]>([]);
   const [serverWorkouts, setServerWorkouts] = useState<Workout[]>([]);
@@ -93,8 +109,22 @@ export function App() {
     setToastMessage(text === null ? null : { text });
   }, []);
   const [ready, setReady] = useState(false);
+  const [hydrationError, setHydrationError] = useState<string | null>(null);
+  const [localSaveError, setLocalSaveError] = useState<string | null>(null);
+  const [localWritesPending, setLocalWritesPending] = useState(false);
+  const [retryingLocalSave, setRetryingLocalSave] = useState(false);
   const activeWorkoutRef = useRef<Workout | undefined>(undefined);
   const saveQueueRef = useRef(Promise.resolve());
+  const localSaveFailedRef = useRef(false);
+  const pendingLocalWritesRef = useRef(0);
+  const failedLocalSaveRef = useRef<
+    | { kind: 'save'; workout: Workout; consumesTemplateDay: boolean }
+    | { kind: 'cancel'; workoutId: string }
+    | null
+  >(null);
+  const signingInRef = useRef(false);
+  const authenticationEpochRef = useRef(0);
+  const serverStateEpochRef = useRef(0);
   const today = todayDayOfWeek(calendarNow);
   const currentWeekKey = isoWeekKey(calendarNow);
   const localDateKey = `${calendarNow.getFullYear()}-${calendarNow.getMonth()}-${calendarNow.getDate()}`;
@@ -122,8 +152,8 @@ export function App() {
       if (workout.status === 'completed' && !merged.has(workout.id))
         merged.set(workout.id, workout);
     }
-    return [...merged.values()].sort((a, b) =>
-      b.startedAt.localeCompare(a.startedAt),
+    return [...merged.values()].sort(
+      (a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt),
     );
   }, [localWorkouts, serverWorkouts]);
   useEffect(() => applyTheme(theme), [theme]);
@@ -215,8 +245,68 @@ export function App() {
     setPending(outbox.length);
   }, []);
 
+  const waitForLocalSaves = useCallback(async () => {
+    try {
+      // Changes can be queued while an earlier IndexedDB write is finishing.
+      let queue: Promise<void>;
+      do {
+        queue = saveQueueRef.current;
+        await queue;
+      } while (queue !== saveQueueRef.current);
+      if (localSaveFailedRef.current) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  useEffect(
+    () => registerNavigationGuard(waitForLocalSaves),
+    [waitForLocalSaves],
+  );
+
+  const signIn = useCallback(async () => {
+    if (signingInRef.current || !navigator.onLine) return;
+    signingInRef.current = true;
+    try {
+      if (!(await waitForLocalSaves())) {
+        setMessage(
+          'Unable to sign in until workout changes are saved. Retry saving your change.',
+        );
+        signingInRef.current = false;
+        return;
+      }
+      if (!navigator.onLine) {
+        signingInRef.current = false;
+        return;
+      }
+      navigateToSignIn();
+    } catch {
+      signingInRef.current = false;
+      setMessage(
+        'Unable to open sign in. Your workout remains on this device.',
+      );
+    }
+  }, [setMessage, waitForLocalSaves]);
+
+  useEffect(
+    () =>
+      onAuthenticationRequired(() => {
+        authenticationEpochRef.current += 1;
+        setAuthenticationRequired(true);
+        setOnline(false);
+        setRetryAfterMs(null);
+        if (canAutomaticallySignIn()) void signIn();
+      }),
+    [signIn],
+  );
+
   const syncNow = useCallback(async () => {
     if (!navigator.onLine) return;
+    const authenticationEpoch = authenticationEpochRef.current;
+    const serverStateEpoch = serverStateEpochRef.current;
     setSyncing(true);
     try {
       const result = await drainOutbox();
@@ -228,11 +318,23 @@ export function App() {
       );
       setSyncErrorDetails(result.failures[0]?.details);
       setRetryAfterMs(result.retryAfterMs);
+      if (
+        result.failures.some(
+          (failure) => failure.code === 'AUTHENTICATION_REQUIRED',
+        )
+      ) {
+        setOnline(false);
+        return;
+      }
       const [references, workouts, settings] = await Promise.all([
         refreshReferences(),
         api.workouts(),
         api.settings(),
       ]);
+      if (serverStateEpoch !== serverStateEpochRef.current) return;
+      await localRepository.cacheWorkouts(workouts).catch(() => {
+        setMessage('History loaded, but could not be cached for offline use.');
+      });
       const activeServerTemplate = references.templates.find(
         (template) => template.isActive,
       );
@@ -240,6 +342,12 @@ export function App() {
       const progress = activeServerTemplate
         ? await localRepository.weekProgress(activeServerTemplate.id, weekKey)
         : EMPTY_WEEK_PROGRESS;
+      // An older refresh must not undo a newer authentication failure.
+      if (
+        authenticationEpoch !== authenticationEpochRef.current ||
+        serverStateEpoch !== serverStateEpochRef.current
+      )
+        return;
       setMuscles(references.muscles.filter((muscle) => muscle.isBuiltin));
       setExercises(references.exercises);
       setTemplates(references.templates);
@@ -250,11 +358,20 @@ export function App() {
       );
       setServerWorkouts(workouts);
       setStretchingPoster(settings.stretchingPoster);
+      setAuthenticationRequired(false);
       // This refresh may finish after an offline event has already fired.
       setOnline(navigator.onLine);
     } catch (error) {
       setOnline(false);
-      setRetryAfterMs((current) => current ?? 5_000);
+      if (authenticationEpoch !== authenticationEpochRef.current) {
+        setRetryAfterMs(null);
+        return;
+      }
+      setRetryAfterMs((current) =>
+        error instanceof ApiClientError && error.status === 401
+          ? null
+          : (current ?? 5_000),
+      );
       setSyncError(
         error instanceof Error
           ? error.message
@@ -264,26 +381,58 @@ export function App() {
     } finally {
       setSyncing(false);
     }
-  }, []);
+  }, [setMessage]);
+
+  const hydrate = useCallback(async () => {
+    setHydrationError(null);
+    try {
+      await loadLocal();
+      setReady(true);
+      void syncNow();
+    } catch (error) {
+      setHydrationError(
+        error instanceof Error
+          ? error.message
+          : 'Local workout storage is unavailable.',
+      );
+    }
+  }, [loadLocal, syncNow]);
 
   useEffect(() => {
     // Hydration is an asynchronous subscription to external IndexedDB state.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadLocal()
-      .then(() => syncNow())
-      .finally(() => setReady(true));
+    void hydrate();
     const handleOnline = () => {
-      setOnline(true);
+      setNetworkOnline(true);
       void syncNow();
     };
-    const handleOffline = () => setOnline(false);
+    const handleOffline = () => {
+      setNetworkOnline(false);
+      setOnline(false);
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      // Back from the proxy can restore this document from the browser cache.
+      signingInRef.current = false;
+      setNetworkOnline(navigator.onLine);
+      if (navigator.onLine) void syncNow();
+    };
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (localSaveFailedRef.current || pendingLocalWritesRef.current > 0) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [loadLocal, syncNow]);
+  }, [hydrate, syncNow]);
 
   useEffect(() => {
     if (!navigator.onLine || retryAfterMs == null) return;
@@ -292,12 +441,17 @@ export function App() {
   }, [pending, retryAfterMs, syncNow]);
 
   function persistWorkout(workout: Workout, consumesTemplateDay = false) {
+    pendingLocalWritesRef.current += 1;
+    setLocalWritesPending(true);
     const completionWeekKey = consumesTemplateDay
-      ? isoWeekKey(new Date(workout.startedAt))
+      ? isoWeekKey(new Date(workout.completedAt ?? workout.startedAt))
       : undefined;
     saveQueueRef.current = saveQueueRef.current
       .then(async () => {
         await localRepository.saveWorkout(workout, completionWeekKey);
+        localSaveFailedRef.current = false;
+        failedLocalSaveRef.current = null;
+        setLocalSaveError(null);
         setLocalWorkouts(await localRepository.workouts());
         setPending(
           (await localRepository.outbox(Number.MAX_SAFE_INTEGER)).length,
@@ -324,13 +478,33 @@ export function App() {
         }
         if (navigator.onLine) void syncNow();
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
+        if (error instanceof ActiveWorkoutConflictError) {
+          await loadLocal();
+          localSaveFailedRef.current = false;
+          setMessage(error.message);
+          return;
+        }
+        localSaveFailedRef.current = true;
+        failedLocalSaveRef.current = {
+          kind: 'save',
+          workout,
+          consumesTemplateDay,
+        };
+        setLocalSaveError(
+          'Workout changes could not be saved on this device. Keep this app open and retry saving.',
+        );
         setMessage(
           error instanceof Error
             ? `This change could not be saved: ${error.message}`
             : 'This change could not be saved',
         );
+      })
+      .finally(() => {
+        pendingLocalWritesRef.current -= 1;
+        setLocalWritesPending(pendingLocalWritesRef.current > 0);
       });
+    return saveQueueRef.current;
   }
 
   function navigatePath(nextPath: string) {
@@ -369,7 +543,17 @@ export function App() {
   function mutateWorkout(update: (workout: Workout) => Workout) {
     const current = activeWorkoutRef.current;
     if (!current) return;
-    const next = update(current);
+    let next: Workout;
+    try {
+      next = update(current);
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : 'This workout change is invalid.',
+      );
+      return;
+    }
     activeWorkoutRef.current = next.status === 'in_progress' ? next : undefined;
     setActiveWorkout(activeWorkoutRef.current);
     persistWorkout(
@@ -383,6 +567,7 @@ export function App() {
     dayOfWeek: DayOfWeek,
     repeatCompleted = false,
   ) {
+    if (localSaveFailedRef.current || pendingLocalWritesRef.current > 0) return;
     if (activeWorkoutRef.current) return;
     if (!weekProgressReady) return;
     if (weekProgress.completedDays.includes(dayOfWeek) && !repeatCompleted)
@@ -400,12 +585,17 @@ export function App() {
     setDaySelection({ dateKey: localDateKey, day: dayOfWeek });
   }
 
-  async function cancelActiveWorkout() {
-    const current = activeWorkoutRef.current;
-    if (!current) return;
+  async function cancelActiveWorkout(workoutId = activeWorkoutRef.current?.id) {
+    if (!workoutId) return;
     try {
+      // Cancellation must also finish before an authentication navigation.
+      saveQueueRef.current = saveQueueRef.current.then(async () => {
+        await localRepository.cancelWorkout(workoutId);
+        localSaveFailedRef.current = false;
+        failedLocalSaveRef.current = null;
+        setLocalSaveError(null);
+      });
       await saveQueueRef.current;
-      await localRepository.cancelWorkout(current.id);
       activeWorkoutRef.current = undefined;
       setActiveWorkout(undefined);
       setLocalWorkouts(await localRepository.workouts());
@@ -414,6 +604,13 @@ export function App() {
       setMessage('Workout cancelled. You can still use this day this week.');
       if (navigator.onLine) void syncNow();
     } catch (error) {
+      localSaveFailedRef.current = true;
+      failedLocalSaveRef.current = { kind: 'cancel', workoutId };
+      setLocalSaveError(
+        'Workout cancellation could not be saved on this device. Keep this app open and retry saving.',
+      );
+      // Keep the queue usable for the next local save after a failed cancel.
+      saveQueueRef.current = saveQueueRef.current.catch(() => {});
       setMessage(
         error instanceof Error
           ? `Unable to cancel workout: ${error.message}`
@@ -422,8 +619,31 @@ export function App() {
     }
   }
 
+  async function retryLocalSave() {
+    const failed = failedLocalSaveRef.current;
+    if (!failed || retryingLocalSave) return;
+    setRetryingLocalSave(true);
+    try {
+      if (failed.kind === 'save')
+        await persistWorkout(failed.workout, failed.consumesTemplateDay);
+      else await cancelActiveWorkout(failed.workoutId);
+    } finally {
+      setRetryingLocalSave(false);
+    }
+  }
+
   const refreshOnlineReferences = useCallback(async () => {
-    const references = await refreshReferences();
+    const epoch = serverStateEpochRef.current;
+    let references: Awaited<ReturnType<typeof refreshReferences>>;
+    try {
+      references = await refreshReferences();
+    } catch (error) {
+      setOnline(false);
+      setRetryAfterMs(
+        error instanceof ApiClientError && error.status === 401 ? null : 5_000,
+      );
+      throw error;
+    }
     const activeServerTemplate = references.templates.find(
       (template) => template.isActive,
     );
@@ -431,6 +651,7 @@ export function App() {
     const progress = activeServerTemplate
       ? await localRepository.weekProgress(activeServerTemplate.id, weekKey)
       : EMPTY_WEEK_PROGRESS;
+    if (epoch !== serverStateEpochRef.current) return;
     setMuscles(references.muscles.filter((muscle) => muscle.isBuiltin));
     setExercises(references.exercises);
     setTemplates(references.templates);
@@ -441,6 +662,58 @@ export function App() {
     );
   }, []);
 
+  async function commitExercise(exercise: Exercise) {
+    serverStateEpochRef.current += 1;
+    setExercises((current) => [
+      ...current.filter((entry) => entry.id !== exercise.id),
+      exercise,
+    ]);
+    await updateCachedReferences(() =>
+      localRepository.cacheExercise(exercise),
+    ).catch(() =>
+      setMessage('Exercise saved, but could not be cached for offline use.'),
+    );
+  }
+
+  async function commitTemplate(template: WorkoutTemplate) {
+    serverStateEpochRef.current += 1;
+    setTemplates((current) => [
+      ...current
+        .filter((entry) => entry.id !== template.id)
+        .map((entry) =>
+          template.isActive
+            ? { ...entry, isActive: false, activeSince: null }
+            : entry,
+        ),
+      template,
+    ]);
+    await updateCachedReferences(() =>
+      localRepository.cacheTemplate(template),
+    ).catch(() =>
+      setMessage('Template saved, but could not be cached for offline use.'),
+    );
+  }
+
+  async function commitExerciseDeletion(id: string) {
+    serverStateEpochRef.current += 1;
+    setExercises((current) => current.filter((entry) => entry.id !== id));
+    await updateCachedReferences(() =>
+      localRepository.removeCachedExercise(id),
+    ).catch(() =>
+      setMessage('Exercise deleted. Reconnect to refresh cached data.'),
+    );
+  }
+
+  async function commitTemplateDeletion(id: string) {
+    serverStateEpochRef.current += 1;
+    setTemplates((current) => current.filter((entry) => entry.id !== id));
+    await updateCachedReferences(() =>
+      localRepository.removeCachedTemplate(id),
+    ).catch(() =>
+      setMessage('Template deleted. Reconnect to refresh cached data.'),
+    );
+  }
+
   async function deleteHistoryWorkout(workout: Workout) {
     if (!navigator.onLine) {
       setMessage('Connect to the server before deleting a history item.');
@@ -448,6 +721,7 @@ export function App() {
     }
 
     try {
+      await saveQueueRef.current;
       const syncResult = await drainOutbox();
       setPending(syncResult.pending);
       if (syncResult.pending > 0 || syncResult.failures.length > 0) {
@@ -458,6 +732,7 @@ export function App() {
       }
 
       await api.deleteWorkout(workout.id);
+      serverStateEpochRef.current += 1;
       await localRepository.deleteWorkout(workout.id);
       setLocalWorkouts((current) =>
         current.filter((item) => item.id !== workout.id),
@@ -482,6 +757,7 @@ export function App() {
     if (!navigator.onLine)
       throw new Error('Connect to the server before editing workout history.');
 
+    await saveQueueRef.current;
     const syncResult = await drainOutbox();
     setPending(syncResult.pending);
     if (syncResult.pending > 0 || syncResult.failures.length > 0) {
@@ -514,6 +790,14 @@ export function App() {
         })),
       })),
     });
+    serverStateEpochRef.current += 1;
+    await localRepository.cacheWorkouts([updatedWorkout]).catch(() => {
+      setMessage('Workout updated, but could not be cached for offline use.');
+    });
+    setLocalWorkouts((current) => [
+      ...current.filter((entry) => entry.id !== updatedWorkout.id),
+      updatedWorkout,
+    ]);
     setServerWorkouts((current) =>
       current.map((item) =>
         item.id === updatedWorkout.id ? updatedWorkout : item,
@@ -527,7 +811,21 @@ export function App() {
     return (
       <main className="loading">
         <img className="brand-mark" src="/spotter-runner-192.png" alt="" />
-        <p>Loading your training data…</p>
+        {hydrationError ? (
+          <>
+            <p role="alert">
+              Local workout data could not be opened: {hydrationError}
+            </p>
+            <p>
+              Your browser data has been kept. Retry opening storage to resume.
+            </p>
+            <button type="button" onClick={() => void hydrate()}>
+              Retry opening local data
+            </button>
+          </>
+        ) : (
+          <p>Loading your training data…</p>
+        )}
       </main>
     );
   }
@@ -542,10 +840,13 @@ export function App() {
         <div className="header-actions">
           <StatusBar
             online={online}
+            networkOnline={networkOnline}
             pending={pending}
             syncing={syncing}
             syncError={syncError}
             syncErrorDetails={syncErrorDetails}
+            authenticationRequired={authenticationRequired}
+            onSignIn={() => void signIn()}
             onRetry={() => void syncNow()}
           />
         </div>
@@ -572,6 +873,18 @@ export function App() {
       )}
 
       <main>
+        {localSaveError && (
+          <div className="notice" role="status">
+            <span>{localSaveError}</span>{' '}
+            <button
+              type="button"
+              disabled={retryingLocalSave || localWritesPending}
+              onClick={() => void retryLocalSave()}
+            >
+              Retry saving workout
+            </button>
+          </div>
+        )}
         {view === 'workout' && (
           <WorkoutView
             workout={activeWorkout}
@@ -582,6 +895,7 @@ export function App() {
             selectedDay={selectedDay}
             completedDays={weekProgress.completedDays}
             weekProgressReady={weekProgressReady}
+            canStart={!localSaveError && !localWritesPending}
             weightUnit={weightUnit}
             distanceUnit={distanceUnit}
             onStart={start}
@@ -632,6 +946,8 @@ export function App() {
             routePath={pathname}
             onNavigate={navigatePath}
             onRefresh={refreshOnlineReferences}
+            onCommitted={commitExercise}
+            onDeleteCommitted={commitExerciseDeletion}
             onError={setMessage}
           />
         )}
@@ -644,6 +960,8 @@ export function App() {
             routePath={pathname}
             onNavigate={navigatePath}
             onRefresh={refreshOnlineReferences}
+            onCommitted={commitTemplate}
+            onDeleteCommitted={commitTemplateDeletion}
             onError={setMessage}
           />
         )}

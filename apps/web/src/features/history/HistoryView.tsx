@@ -14,6 +14,7 @@ import { addSet, removeSet, updateSet } from '../workouts/workout.js';
 import { weekdayName } from '../../shared/weekdays.js';
 import { ConfirmDialog } from '../../components/ConfirmDialog.js';
 import { SaveButton } from '../../components/SaveButton.js';
+import { MAX_WORKOUT_SETS } from '../workouts/limits.js';
 
 interface HistoryViewProps {
   workouts: Workout[];
@@ -176,7 +177,11 @@ function HistoryDetailsPage({
     );
   }
 
-  const displayedWorkout = savedWorkout ?? workout;
+  const displayedWorkout =
+    savedWorkout &&
+    Date.parse(savedWorkout.updatedAt) >= Date.parse(workout.updatedAt)
+      ? savedWorkout
+      : workout;
   const currentWorkout = draft ?? displayedWorkout;
   const editing = draft !== null;
 
@@ -185,9 +190,14 @@ function HistoryDetailsPage({
     setId: string,
     patch: Partial<WorkoutSet>,
   ) {
-    setDraft((current) =>
-      current ? updateSet(current, exerciseId, setId, patch) : current,
-    );
+    if (!draft) return;
+    try {
+      setDraft(updateSet(draft, exerciseId, setId, patch));
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : 'This value is invalid.',
+      );
+    }
   }
 
   function changeIntervalSettings(
@@ -236,7 +246,7 @@ function HistoryDetailsPage({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || saving) return;
+    if (!draft || saving || !online) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -282,7 +292,11 @@ function HistoryDetailsPage({
             >
               Cancel
             </button>
-            <SaveButton form="history-workout-editor" pending={saving}>
+            <SaveButton
+              form="history-workout-editor"
+              pending={saving}
+              disabled={!online}
+            >
               Save changes
             </SaveButton>
           </div>
@@ -324,139 +338,151 @@ function HistoryDetailsPage({
           className="history-workout-exercises"
           onSubmit={(event) => void save(event)}
         >
-          {currentWorkout.exercises.map((exercise) => {
-            const interval = isIntervalCardio(exercise);
-            return (
-              <article
-                className="card history-exercise history-edit-exercise"
-                key={exercise.id}
-              >
-                <header>
-                  <div>
-                    <h3>{exercise.exerciseName}</h3>
-                    <small className="type-badge">
-                      {exercise.exerciseType}
-                    </small>
-                  </div>
-                  {!interval && (
-                    <span className="history-edit-count">
-                      {exercise.sets.length}{' '}
-                      {exercise.sets.length === 1 ? 'set' : 'sets'}
-                    </span>
-                  )}
-                </header>
-                {interval ? (
-                  <IntervalHistoryEditor
-                    exercise={exercise}
-                    onChangeSettings={(patch) =>
-                      changeIntervalSettings(exercise.id, patch)
-                    }
-                    onChangeWorkDuration={(durationSeconds) =>
-                      changeIntervalWorkDuration(exercise.id, durationSeconds)
-                    }
-                  />
-                ) : exercise.exerciseType !== 'cardio' ? (
-                  <HistoryRepetitionSets
-                    exercise={exercise}
-                    weightUnit={weightUnit}
-                    onChangeSet={(setId, patch) =>
-                      changeSet(exercise.id, setId, patch)
-                    }
-                    onRemoveSet={(setId) =>
-                      setDraft((current) =>
-                        current
-                          ? removeSet(current, exercise.id, setId)
-                          : current,
-                      )
-                    }
-                    onAddSet={() =>
-                      setDraft((current) =>
-                        current ? addSet(current, exercise.id) : current,
-                      )
-                    }
-                  />
-                ) : (
-                  <>
-                    <div className="history-edit-set-list">
-                      {exercise.sets.map((set, setIndex) => (
-                        <div
-                          className={`history-edit-set ${exercise.exerciseType}-edit-set`}
-                          key={set.id}
-                        >
-                          <strong>Set {setIndex + 1}</strong>
-                          <label>
-                            Duration (seconds)
-                            <input
-                              autoComplete="off"
-                              inputMode="numeric"
-                              type="number"
-                              min="0"
-                              value={set.durationSeconds ?? ''}
-                              onChange={(event) =>
-                                changeSet(exercise.id, set.id, {
-                                  durationSeconds: inputNumber(
-                                    event.target.value,
-                                  ),
-                                })
-                              }
-                            />
-                          </label>
-                          <label>
-                            Distance ({distanceUnit})
-                            <input
-                              autoComplete="off"
-                              inputMode="decimal"
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={
-                                convertDistance(
-                                  set.distance,
-                                  set.distanceUnit,
-                                  distanceUnit,
-                                ) ?? ''
-                              }
-                              onChange={(event) =>
-                                changeSet(exercise.id, set.id, {
-                                  distance: inputNumber(event.target.value),
-                                  distanceUnit,
-                                })
-                              }
-                            />
-                          </label>
-                          <button
-                            className="icon-button danger-text history-remove-set"
-                            type="button"
-                            aria-label={`Remove ${exercise.exerciseName} set ${setIndex + 1}`}
-                            onClick={() =>
-                              setDraft((current) =>
-                                current
-                                  ? removeSet(current, exercise.id, set.id)
-                                  : current,
-                              )
-                            }
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
+          <fieldset
+            className="history-workout-exercises"
+            disabled={saving || !online}
+          >
+            {currentWorkout.exercises.map((exercise) => {
+              const interval = isIntervalCardio(exercise);
+              return (
+                <article
+                  className="card history-exercise history-edit-exercise"
+                  key={exercise.id}
+                >
+                  <header>
+                    <div>
+                      <h3>{exercise.exerciseName}</h3>
+                      <small className="type-badge">
+                        {exercise.exerciseType}
+                      </small>
                     </div>
-                    <button
-                      className="secondary history-add-set"
-                      type="button"
-                      onClick={() =>
+                    {!interval && (
+                      <span className="history-edit-count">
+                        {exercise.sets.length}{' '}
+                        {exercise.sets.length === 1 ? 'set' : 'sets'}
+                      </span>
+                    )}
+                  </header>
+                  {interval ? (
+                    <IntervalHistoryEditor
+                      exercise={exercise}
+                      onChangeSettings={(patch) =>
+                        changeIntervalSettings(exercise.id, patch)
+                      }
+                      onChangeWorkDuration={(durationSeconds) =>
+                        changeIntervalWorkDuration(exercise.id, durationSeconds)
+                      }
+                    />
+                  ) : exercise.exerciseType !== 'cardio' ? (
+                    <HistoryRepetitionSets
+                      exercise={exercise}
+                      weightUnit={weightUnit}
+                      onChangeSet={(setId, patch) =>
+                        changeSet(exercise.id, setId, patch)
+                      }
+                      onRemoveSet={(setId) =>
                         setDraft((current) =>
-                          current ? addSet(current, exercise.id) : current,
+                          current
+                            ? removeSet(current, exercise.id, setId)
+                            : current,
                         )
                       }
-                    >
-                      + Add set
-                    </button>
-                  </>
-                )}
-              </article>
-            );
-          })}
+                      onAddSet={() =>
+                        setDraft((current) =>
+                          current && exercise.sets.length < MAX_WORKOUT_SETS
+                            ? addSet(current, exercise.id)
+                            : current,
+                        )
+                      }
+                    />
+                  ) : (
+                    <>
+                      <div className="history-edit-set-list">
+                        {exercise.sets.map((set, setIndex) => (
+                          <div
+                            className={`history-edit-set ${exercise.exerciseType}-edit-set`}
+                            key={set.id}
+                          >
+                            <strong>Set {setIndex + 1}</strong>
+                            <label>
+                              Duration (seconds)
+                              <input
+                                autoComplete="off"
+                                inputMode="numeric"
+                                type="number"
+                                min="0"
+                                max={7 * 24 * 60 * 60}
+                                value={set.durationSeconds ?? ''}
+                                onChange={(event) =>
+                                  changeSet(exercise.id, set.id, {
+                                    durationSeconds: inputNumber(
+                                      event.target.value,
+                                    ),
+                                  })
+                                }
+                              />
+                            </label>
+                            <label>
+                              Distance ({distanceUnit})
+                              <input
+                                autoComplete="off"
+                                inputMode="decimal"
+                                type="number"
+                                min="0"
+                                max="100000"
+                                step="any"
+                                value={
+                                  convertDistance(
+                                    set.distance,
+                                    set.distanceUnit,
+                                    distanceUnit,
+                                  ) ?? ''
+                                }
+                                onChange={(event) =>
+                                  changeSet(exercise.id, set.id, {
+                                    distance: inputNumber(event.target.value),
+                                    distanceUnit,
+                                  })
+                                }
+                              />
+                            </label>
+                            <button
+                              className="icon-button danger-text history-remove-set"
+                              type="button"
+                              aria-label={`Remove ${exercise.exerciseName} set ${setIndex + 1}`}
+                              onClick={() =>
+                                setDraft((current) =>
+                                  current
+                                    ? removeSet(current, exercise.id, set.id)
+                                    : current,
+                                )
+                              }
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <button
+                        className="secondary history-add-set"
+                        type="button"
+                        disabled={exercise.sets.length >= MAX_WORKOUT_SETS}
+                        onClick={() =>
+                          setDraft((current) =>
+                            current && exercise.sets.length < MAX_WORKOUT_SETS
+                              ? addSet(current, exercise.id)
+                              : current,
+                          )
+                        }
+                      >
+                        + Add set
+                      </button>
+                    </>
+                  )}
+                </article>
+              );
+            })}
+          </fieldset>
         </form>
       ) : (
         <div className="history-workout-exercises">
@@ -567,7 +593,8 @@ function HistoryRepetitionSets({
                     inputMode="decimal"
                     type="number"
                     min="0"
-                    step="0.1"
+                    max="100000"
+                    step="any"
                     value={
                       convertWeight(set.weight, set.weightUnit, weightUnit) ??
                       ''
@@ -591,6 +618,7 @@ function HistoryRepetitionSets({
                 inputMode="numeric"
                 type="number"
                 min="0"
+                max="9999"
                 value={set.reps ?? ''}
                 onChange={(event) =>
                   onChangeSet(set.id, { reps: inputNumber(event.target.value) })
@@ -603,7 +631,12 @@ function HistoryRepetitionSets({
           className={`strength-grid-add${strength ? '' : ' calisthenics-grid-add'}`}
         >
           <span className="strength-grid-set-heading">Sets</span>
-          <button className="secondary" type="button" onClick={onAddSet}>
+          <button
+            className="secondary"
+            type="button"
+            disabled={exercise.sets.length >= MAX_WORKOUT_SETS}
+            onClick={onAddSet}
+          >
             + Add set
           </button>
         </div>

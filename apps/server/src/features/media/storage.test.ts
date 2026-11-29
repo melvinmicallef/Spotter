@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateImage } from './storage.js';
+import { MediaStorage, validateImage } from './storage.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 describe('exercise image validation', () => {
   it('accepts GIF, PNG, and JPEG signatures', () => {
@@ -24,6 +27,18 @@ describe('exercise image validation', () => {
       throw new Error('Expected validation to fail');
     } catch (error) {
       expect(error).toMatchObject({ code: 'INVALID_MEDIA_TYPE' });
+    }
+  });
+
+  it('bounds the complete original filename including an added extension', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'spotter-name-test-'));
+    try {
+      const storage = new MediaStorage(directory);
+      const name = storage.safeOriginalName('x'.repeat(255), 'image/png');
+      expect(name.length).toBeLessThanOrEqual(255);
+      expect(name).toMatch(/\.png$/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });

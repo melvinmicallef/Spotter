@@ -81,6 +81,33 @@ localhost is suitable only when the browser is on the same development device.
 The manifest link requests same-origin credentials so an authenticating reverse
 proxy, such as Cloudflare Access, can serve the manifest after login.
 
+API requests include same-origin credentials and `X-Requested-With:
+XMLHttpRequest`. Cloudflare Access uses that header to return `401` on expired
+AJAX sessions instead of redirecting fetches to a cross-origin login page.
+The API client reports authentication separately from network errors. The app
+waits for its current local persistence queue, including newly queued writes
+and cancellation, before navigating to the current app URL with
+`spotter-login=1`. The service worker excludes that query, `/api/`, and
+`/cdn-cgi/` from shell navigation fallback so the login navigation reaches the
+proxy. On return, the client removes only the login query marker before
+initializing app navigation. No SQLite or IndexedDB schema changes are needed.
+
+Session storage limits automatic login navigation to one attempt per minute
+in the current tab; if unavailable, automatic navigation is disabled. Further
+failures show an explicit Sign in action while local workouts remain usable.
+The action is unavailable offline. Authentication errors retain pending outbox
+operations and stop timed retries; a successful sign-in and reload resume the
+normal ordered, idempotent drain. Network failures retain backoff behavior and
+do not initiate login. A local-save failure prevents login navigation. A stale
+successful reference refresh cannot override a later authentication failure.
+Only the same-origin API's `401` is treated as expiry; forbidden responses and
+other errors retain normal error handling.
+Returning from the proxy with Back also resets the navigation guard and checks
+the session when the browser restores the app from its back/forward cache.
+Media prefetch uses the same authenticated request helper and only warms its
+cache with successful image responses; the service worker only caches media
+responses with status `200`, excluding opaque cross-origin login responses.
+
 Global styles suppress the browser tap highlight throughout the app, including
 buttons, links, and form controls. Buttons, links, button-role elements, and
 summary controls show a themed outline on `:focus-visible` for keyboard
@@ -99,6 +126,31 @@ bootstrap in the HTML applies the saved theme (or the operating-system
 preference when unset) before React and the stylesheet render, avoiding an
 incorrect-theme flash. Theme changes also update the browser theme-color
 metadata.
+
+Preference reads and writes are optional: storage denial or quota errors fall
+back to an in-memory theme and measurement preference without stopping workout
+logging. IndexedDB remains required; failed hydration shows a retry action and
+never clears browser data. Hydrated cached views render before background
+server synchronization completes. API requests, including JSON body reads,
+have a 30-second deadline; timed-out workout operations remain pending and use
+normal transient-failure backoff.
+
+PWA registration uses the browser's service-worker API for the generated
+`/sw.js`; automatic registration injection is disabled. Update now first waits
+for the local persistence guard, then requests activation with SKIP_WAITING.
+The controller-change handler checks the guard again before reloading, covering
+writes queued during activation. Failed saves leave the current document open
+with a retry action. Worker activation has a bounded timeout and can be retried.
+Before activation, API requests are paused and aborted so pending fetch events
+cannot indefinitely delay the old worker's replacement. The durable outbox
+retains unacknowledged operations for retry after reload; failed activation
+resumes requests. The [service-worker activation algorithm](https://www.w3.org/TR/service-workers/#try-activate)
+waits for the active worker's pending events, even when skipWaiting is requested.
+
+Confirmation, picker, and day-swap dialogs share a focus hook that confines Tab
+to the active modal, handles Escape, and restores a connected trigger. Interval
+timers retain their recovery checkpoint when unmounted but close their audio
+context to avoid leaking audio resources.
 
 After an in-flight reference refresh completes, connectivity is reconciled
 against the browser's current `navigator.onLine` value. A response begun while
@@ -203,6 +255,32 @@ When online, the synchronization worker drains the outbox in order. It retries
 transient failures with backoff and removes an operation only after the server
 has acknowledged it. Authentication and validation failures require user
 attention and are not retried indefinitely.
+
+Every drain response must acknowledge exactly the submitted operation before
+any outbox entry is removed. Missing, extra, duplicate, or unrelated IDs retain
+the outbox and produce a transient protocol error. Failure metadata updates use
+one read/write transaction so they cannot resurrect cancelled or acknowledged
+operations. New active-workout writes check for another active workout inside
+the same IndexedDB transaction. This enforces one active workout across tabs
+without changing or deleting existing records.
+
+Failed local writes retain their full snapshot in memory and show a persistent
+Retry saving workout action. A failed finish can be retried from Today. New
+workout starts and automatic login/update navigation wait for successful saves;
+the browser also receives a beforeunload warning while writes remain pending
+or failed. Synchronous IndexedDB write failures abort the entire transaction,
+including completion markers. Finishing uses the completion date's local ISO
+week and a timestamp strictly newer than the prior snapshot, even if the device
+clock moves backwards.
+
+Reference pulls and acknowledged catalogue cache updates share a serialized
+queue. Optional image warming runs separately and cannot fail the reference
+refresh. Successful catalogue/template writes apply their acknowledged results
+before a subsequent refresh; refresh failure does not offer the same creation
+again. Confirmed completed-workout responses are cached without adding outbox
+operations, while pending local edits and deletions take precedence. History
+edits update that cache and choose newer confirmed responses for display.
+In-flight history saves disable editable fields and offline Save actions.
 
 Outbox records have a durable, monotonically increasing local sequence. React
 workout mutations apply immediately against the latest local snapshot and enter
@@ -541,12 +619,12 @@ GitHub Actions cache without changing image contents or tags.
 
 The broad `v*` trigger is guarded by a tested strict SemVer validator before
 registry login or publication. The first release tag `v0.1.0` produced
-`0.1.0`, `0.1`, and `latest`; the current `v1.5.0` release produces `1.5.0`,
-`1.5`, and `latest`, and exposes `1.5.0` (without `v`) through `/api/version`.
+`0.1.0`, `0.1`, and `latest`; the current `v1.5.1` release produces `1.5.1`,
+`1.5`, and `latest`, and exposes `1.5.1` (without `v`) through `/api/version`.
 A prerelease such as `v0.2.0-beta.1` publishes only its exact tag. A manual run
 uses a supplied tag or a unique `sha-<commit>` tag, never moves release aliases,
 and receives a traceable application version such as
-`1.5.0+sha.0123456789ab`.
+`1.5.1+sha.0123456789ab`.
 
 ## Testing strategy
 
@@ -616,7 +694,7 @@ client serializes outbox drains, retries transient failures with bounded
 exponential backoff, and retains rejected operations for user-visible retry.
 Reference data uses the server's monotonically increasing revision cursor.
 
-The current `1.5.0` implementation uses one active workout per device, one
+The current `1.5.1` implementation uses one active workout per device, one
 active weekly ISO-day template, starts from any unfinished day with today
 selected by default, per-device current-week completion markers, strength
 repetitions plus explicit `kg`/`lb` weight, calisthenics

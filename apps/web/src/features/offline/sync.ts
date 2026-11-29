@@ -1,8 +1,20 @@
-import { ApiClientError, api } from '../../shared/api.js';
+import { ApiClientError, api, authenticatedFetch } from '../../shared/api.js';
 import { localRepository } from './db.js';
 import type { OutboxFailure } from './db.js';
 
-export async function refreshReferences() {
+let referenceQueue: Promise<unknown> = Promise.resolve();
+
+export function refreshReferences() {
+  return updateCachedReferences(pullReferences);
+}
+
+export function updateCachedReferences<T>(update: () => Promise<T>) {
+  const result = referenceQueue.catch(() => {}).then(update);
+  referenceQueue = result;
+  return result;
+}
+
+async function pullReferences() {
   const cursor = await localRepository.referenceRevision();
   const result = await api.reference(cursor);
   if (result.changed) {
@@ -14,7 +26,9 @@ export async function refreshReferences() {
     );
   }
   const references = await localRepository.references();
-  await cacheExerciseMedia(references.exercises);
+  // Media warming is optional. It must not hide valid cached reference data.
+  // Authentication failures still notify the app through authenticatedFetch.
+  void cacheExerciseMedia(references.exercises).catch(() => {});
   return references;
 }
 
@@ -31,8 +45,12 @@ async function cacheExerciseMedia(
         ? [
             cache.match(exercise.media.url).then(async (cached) => {
               if (cached) return;
-              const response = await fetch(exercise.media!.url);
-              if (response.ok) await cache.put(exercise.media!.url, response);
+              const response = await authenticatedFetch(exercise.media!.url);
+              if (
+                response.ok &&
+                response.headers.get('Content-Type')?.startsWith('image/')
+              )
+                await cache.put(exercise.media!.url, response);
             }),
           ]
         : [],
@@ -81,6 +99,16 @@ async function drain(): Promise<SyncState> {
               },
         ),
       });
+      if (
+        response.results.length !== 1 ||
+        response.results[0]?.operationId !== records[0]!.operationId
+      ) {
+        throw new ApiClientError(
+          'INVALID_SYNC_RESPONSE',
+          'The server did not acknowledge the submitted change. It remains saved on this device.',
+          502,
+        );
+      }
       for (const result of response.results) {
         if (result.status === 'applied' || result.status === 'duplicate') {
           await localRepository.acknowledge(result.operationId);

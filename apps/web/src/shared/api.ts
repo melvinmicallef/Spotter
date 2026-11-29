@@ -36,30 +36,119 @@ export class ApiClientError extends Error {
   }
 }
 
-async function request(path: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(`/api${path}`, {
-    ...init,
-    headers: {
-      ...(typeof init?.body === 'string'
-        ? { 'Content-Type': 'application/json' }
-        : {}),
-      ...init?.headers,
-    },
-  });
-  if (!response.ok) {
-    const body = apiErrorSchema.safeParse(
-      await response.json().catch(() => ({})),
-    );
+const authenticationListeners = new Set<() => void>();
+const activeRequests = new Set<AbortController>();
+let pausedRequests = 0;
+
+export function pauseRequestsForUpdate() {
+  pausedRequests += 1;
+  for (const request of activeRequests) request.abort();
+  let resumed = false;
+  return () => {
+    if (!resumed) {
+      resumed = true;
+      pausedRequests -= 1;
+    }
+  };
+}
+
+export function onAuthenticationRequired(listener: () => void) {
+  authenticationListeners.add(listener);
+  return () => {
+    authenticationListeners.delete(listener);
+  };
+}
+
+export async function authenticatedFetch(
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  return requestResponse(path, init, async (response) => response);
+}
+
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+async function requestResponse<T>(
+  path: string,
+  init: RequestInit | undefined,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  if (pausedRequests > 0)
     throw new ApiClientError(
-      body.success ? body.data.error.code : 'REQUEST_FAILED',
-      body.success
-        ? body.data.error.message
-        : `Request failed (${response.status})`,
-      response.status,
-      body.success ? body.data.error.details : undefined,
+      'UPDATE_IN_PROGRESS',
+      'Server requests are paused while the app updates. Saved workout changes remain pending.',
+      503,
     );
+  const controller = new AbortController();
+  activeRequests.add(controller);
+  const abort = () => controller.abort(init?.signal?.reason);
+  if (init?.signal?.aborted) abort();
+  else init?.signal?.addEventListener('abort', abort, { once: true });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timeout = setTimeout(() => {
+      reject(
+        new ApiClientError(
+          'REQUEST_TIMEOUT',
+          'The server took too long to respond. Your saved workout changes will retry.',
+          408,
+        ),
+      );
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([
+      deadline,
+      (async () => {
+        const response = await fetch(path, {
+          ...init,
+          signal: controller.signal,
+          credentials: 'same-origin',
+          headers: {
+            // Cloudflare Access returns 401 instead of a cross-origin login redirect.
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(typeof init?.body === 'string'
+              ? { 'Content-Type': 'application/json' }
+              : {}),
+            ...init?.headers,
+          },
+        });
+        if (response.status === 401) {
+          for (const listener of authenticationListeners) listener();
+          throw new ApiClientError(
+            'AUTHENTICATION_REQUIRED',
+            'Your session expired. Sign in to reconnect.',
+            401,
+          );
+        }
+        return read(response);
+      })(),
+    ]);
+  } finally {
+    activeRequests.delete(controller);
+    clearTimeout(timeout);
+    init?.signal?.removeEventListener('abort', abort);
   }
-  return response.status === 204 ? undefined : response.json();
+}
+
+async function request(path: string, init?: RequestInit): Promise<unknown> {
+  return requestResponse(`/api${path}`, init, async (response) => {
+    if (!response.ok) {
+      const body = apiErrorSchema.safeParse(
+        await response.json().catch(() => ({})),
+      );
+      throw new ApiClientError(
+        body.success ? body.data.error.code : 'REQUEST_FAILED',
+        body.success
+          ? body.data.error.message
+          : `Request failed (${response.status})`,
+        response.status,
+        body.success ? body.data.error.details : undefined,
+      );
+    }
+    return response.status === 204 ? undefined : response.json();
+  });
 }
 
 export const api = {

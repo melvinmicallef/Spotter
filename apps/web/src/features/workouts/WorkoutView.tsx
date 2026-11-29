@@ -28,6 +28,12 @@ import { ConfirmDialog } from '../../components/ConfirmDialog.js';
 import { ExercisePicker } from '../catalogue/ExercisePicker.js';
 import { ExercisePreview } from '../../components/ExercisePreview.js';
 import { exerciseMuscleSummary } from '../../shared/exercise-muscles.js';
+import {
+  durationPart,
+  MAX_DURATION_SECONDS,
+  MAX_WORKOUT_EXERCISES,
+  MAX_WORKOUT_SETS,
+} from './limits.js';
 
 interface WorkoutViewProps {
   workout?: Workout;
@@ -38,6 +44,7 @@ interface WorkoutViewProps {
   selectedDay: DayOfWeek;
   completedDays: DayOfWeek[];
   weekProgressReady: boolean;
+  canStart?: boolean;
   weightUnit: WeightUnit;
   distanceUnit: DistanceUnit;
   onStart: (
@@ -96,6 +103,7 @@ export function WorkoutView({
   selectedDay,
   completedDays,
   weekProgressReady,
+  canStart = true,
   weightUnit,
   distanceUnit,
   onStart,
@@ -146,7 +154,10 @@ export function WorkoutView({
     const entriesByName = new Map<string, WorkoutExercise[]>();
     const sortedWorkouts = [...previousWorkouts]
       .filter((item) => item.status === 'completed')
-      .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+      .sort(
+        (left, right) =>
+          Date.parse(right.startedAt) - Date.parse(left.startedAt),
+      );
 
     for (const previousWorkout of sortedWorkouts) {
       for (const previousExercise of previousWorkout.exercises) {
@@ -281,7 +292,8 @@ export function WorkoutView({
                   scheduledExercises.length === 0 ||
                   (selectedDayCompleted &&
                     confirmedRepeatDay !== selectedDay) ||
-                  !weekProgressReady
+                  !weekProgressReady ||
+                  !canStart
                 }
                 onClick={() => {
                   const repeatCompleted =
@@ -588,6 +600,7 @@ export function WorkoutView({
       <button
         className="secondary full workout-add-exercise"
         type="button"
+        disabled={workout.exercises.length >= MAX_WORKOUT_EXERCISES}
         onClick={() => setExercisePickerOpen(true)}
       >
         + Add exercise
@@ -792,6 +805,8 @@ function StrengthSets({
                       inputMode="decimal"
                       type="number"
                       min="0"
+                      max="100000"
+                      step="any"
                       aria-invalid={invalidSet}
                       value={displayWeight(
                         set.weight,
@@ -823,6 +838,7 @@ function StrengthSets({
                     inputMode="numeric"
                     type="number"
                     min="0"
+                    max="9999"
                     aria-invalid={invalidSet}
                     value={set.reps ?? ''}
                     onChange={(event) =>
@@ -843,6 +859,7 @@ function StrengthSets({
             <button
               className="secondary"
               type="button"
+              disabled={entry.sets.length >= MAX_WORKOUT_SETS}
               onClick={() =>
                 onChange((current) => actions.addSet(current, entry.id))
               }
@@ -901,6 +918,7 @@ function CalisthenicsSets({
                     inputMode="numeric"
                     type="number"
                     min="0"
+                    max="9999"
                     value={set.reps ?? ''}
                     onChange={(event) =>
                       updateEffort(onChange, actions, entry.id, set.id, {
@@ -920,6 +938,7 @@ function CalisthenicsSets({
             <button
               className="secondary"
               type="button"
+              disabled={entry.sets.length >= MAX_WORKOUT_SETS}
               onClick={() =>
                 onChange((current) => actions.addSet(current, entry.id))
               }
@@ -976,7 +995,8 @@ function CardioWorkout({
             inputMode="decimal"
             type="number"
             min="0"
-            step="0.01"
+            max="100000"
+            step="any"
             value={
               convertDistance(
                 recordedResult.distance,
@@ -1011,19 +1031,13 @@ function DurationInput({
   const minutes = value == null ? '' : Math.floor(value / 60);
   const seconds = value == null ? '' : value % 60;
   function updatePart(part: 'minutes' | 'seconds', raw: string) {
+    const parsed = durationPart(raw, part);
+    if (parsed === undefined) return;
     if (raw === '' && value == null) return;
     const nextMinutes =
-      part === 'minutes'
-        ? Number(raw || 0)
-        : minutes === ''
-          ? 0
-          : Number(minutes);
+      part === 'minutes' ? parsed : minutes === '' ? 0 : Number(minutes);
     const nextSeconds =
-      part === 'seconds'
-        ? Math.min(59, Number(raw || 0))
-        : seconds === ''
-          ? 0
-          : Number(seconds);
+      part === 'seconds' ? parsed : seconds === '' ? 0 : Number(seconds);
     const total = Math.max(0, nextMinutes * 60 + nextSeconds);
     onChange(total === 0 ? null : total);
   }
@@ -1038,6 +1052,7 @@ function DurationInput({
           inputMode="numeric"
           type="number"
           min="0"
+          max={Math.floor(MAX_DURATION_SECONDS / 60)}
           value={minutes}
           onChange={(event) => updatePart('minutes', event.target.value)}
         />
@@ -1096,6 +1111,9 @@ function IntervalTimer({
     (total, stage) => total + stage.durationSeconds * 1000,
     0,
   );
+  const resultTooLong =
+    (entry.intervalWorkSeconds ?? 0) * (entry.intervalIterations ?? 0) >
+    MAX_DURATION_SECONDS;
   const timerEvents = useMemo(() => buildTimerEvents(stages), [stages]);
   const checkpointKey = `spotter-interval-timer:${entry.id}`;
   const [run, setRun] = useState<TimerRun>(() =>
@@ -1106,6 +1124,15 @@ function IntervalTimer({
   const audioContext = useRef<AudioContext | null>(null);
   const playedEvents = useRef(new Set<number>());
   const lastElapsedMs = useRef(0);
+
+  useEffect(
+    () => () => {
+      const context = audioContext.current;
+      if (context && typeof context.close === 'function')
+        void context.close().catch(() => {});
+    },
+    [],
+  );
 
   useEffect(() => {
     if (run.status !== 'running' || run.startedAt == null) return;
@@ -1389,7 +1416,7 @@ function IntervalTimer({
             </>
           ) : (
             <>
-              <button type="button" onClick={start}>
+              <button type="button" disabled={resultTooLong} onClick={start}>
                 {run.status === 'paused'
                   ? 'Resume timer'
                   : run.status === 'complete'
@@ -1421,6 +1448,12 @@ function IntervalTimer({
           )}
         </div>
       </div>
+      {resultTooLong && (
+        <p role="alert">
+          Reduce work time or rounds: recorded work time cannot exceed seven
+          days.
+        </p>
+      )}
     </div>
   );
 

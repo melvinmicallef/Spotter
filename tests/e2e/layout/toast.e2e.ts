@@ -22,9 +22,12 @@ async function openFailingEditor(page: Page, message = errorMessage) {
 test('dismisses toasts after ten seconds and restarts the timer for repeated messages', async ({
   page,
 }) => {
+  await page.clock.install({ time: new Date('2026-11-29T12:00:00Z') });
   await openFailingEditor(page);
-  await page.clock.install();
-  await page.clock.pauseAt(new Date());
+  await expect(
+    page.getByRole('button', { name: 'Sync now', exact: true }),
+  ).toBeEnabled();
+  await page.clock.pauseAt(new Date('2026-11-29T12:01:00Z'));
   const submit = page.getByRole('button', {
     name: 'Create exercise',
     exact: true,

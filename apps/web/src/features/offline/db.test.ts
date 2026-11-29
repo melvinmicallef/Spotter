@@ -13,6 +13,60 @@ afterEach(async () => {
 });
 
 describe('local workout repository', () => {
+  it('does not resurrect an operation when failure reporting overlaps cancellation', async () => {
+    const workout = exampleWorkout();
+    const operation = await localRepository.saveWorkout(workout);
+    await Promise.all([
+      localRepository.fail(operation.operationId, {
+        classification: 'transient',
+        code: 'NETWORK_ERROR',
+        message: 'Interrupted request',
+      }),
+      localRepository.cancelWorkout(workout.id),
+    ]);
+    expect(
+      (await localRepository.outbox()).map((record) => record.kind),
+    ).toEqual(['delete_workout']);
+  });
+
+  it('admits only one active workout when two tabs start concurrently', async () => {
+    const results = await Promise.allSettled([
+      localRepository.saveWorkout(exampleWorkout()),
+      localRepository.saveWorkout(exampleWorkout()),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual([
+      'fulfilled',
+      'rejected',
+    ]);
+    expect(await localRepository.workouts()).toHaveLength(1);
+    expect(await localRepository.outbox()).toHaveLength(1);
+  });
+
+  it('caches confirmed history without adding operations or replacing pending local edits', async () => {
+    const pending = exampleWorkout();
+    await localRepository.saveWorkout(pending);
+    await localRepository.cacheWorkouts([
+      { ...pending, status: 'completed', updatedAt: '2099-01-01T00:00:00Z' },
+    ]);
+    expect(await localRepository.activeWorkout()).toEqual(pending);
+    const completed = { ...exampleWorkout(), status: 'completed' as const };
+    await localRepository.cacheWorkouts([completed]);
+    expect(await localRepository.workouts()).toContainEqual(completed);
+    expect(await localRepository.outbox()).toHaveLength(1);
+    await localRepository.cacheWorkouts([
+      {
+        ...completed,
+        notes: 'New confirmed values',
+        updatedAt: '2099-01-01T00:00:00Z',
+      },
+    ]);
+    expect(
+      (await localRepository.workouts()).find(
+        (entry) => entry.id === completed.id,
+      )?.notes,
+    ).toBe('New confirmed values');
+  });
+
   it('removes secondary muscles from a version-one cache without losing workouts or pending sync', async () => {
     const previous = await openDB('spotter-v2', 1, {
       upgrade(db) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Exercise, WorkoutTemplate } from '@spotter/shared';
 
@@ -215,6 +215,77 @@ describe('local workout commands', () => {
     expect(() => finishWorkout(partial)).toThrow(
       'A strength set needs both weight and reps, or neither.',
     );
+  });
+
+  it('finishes after rapid edits even when the device clock moves backwards', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+      const initial = createWorkout(template, 1);
+      const edited = updateWorkoutNotes(initial, 'Saved before finishing');
+      vi.setSystemTime(new Date('2026-11-29T11:00:00Z'));
+      const completed = finishWorkout(edited);
+      expect(Date.parse(completed.updatedAt)).toBeGreaterThan(
+        Date.parse(edited.updatedAt),
+      );
+      expect(completed.completedAt).toBe('2026-11-29T11:00:00.000Z');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not introduce cardio timing fields into a changed strength template entry', () => {
+    const changedTemplate = {
+      ...template,
+      exercises: [
+        templateEntry(strengthExercise, 1, 0, { cardioMode: 'interval' }),
+      ],
+    };
+    const entry = createWorkout(changedTemplate, 1).exercises[0]!;
+    expect(entry.intervalWorkSeconds).toBeNull();
+    expect(entry.intervalIterations).toBeNull();
+  });
+
+  it.each([
+    { reps: 1.5 },
+    { reps: -1 },
+    { reps: 10_000 },
+    { weight: -5 },
+    { weight: 100_001 },
+    { durationSeconds: 1.5 },
+    { distance: Infinity },
+  ])('rejects an invalid newly entered set value %j', (patch) => {
+    const original = createWorkout(template, 1);
+    const entry = original.exercises[0]!;
+    expect(() =>
+      updateSet(original, entry.id, entry.sets[0]!.id, patch),
+    ).toThrow();
+    expect(entry.sets[0]?.reps).toBeNull();
+  });
+
+  it('enforces set and exercise count limits before persistence', () => {
+    const original = createWorkout(template, 1);
+    const entry = original.exercises[0]!;
+    const full = {
+      ...original,
+      exercises: [
+        {
+          ...entry,
+          sets: Array.from({ length: 200 }, (_, position) => ({
+            ...entry.sets[0]!,
+            id: crypto.randomUUID(),
+            position,
+          })),
+        },
+      ],
+    };
+    expect(() => addSet(full, entry.id)).toThrow('200 sets');
+    expect(() =>
+      addExercise(
+        { ...original, exercises: Array.from({ length: 200 }, () => entry) },
+        strengthExercise,
+      ),
+    ).toThrow('200 exercises');
   });
 });
 

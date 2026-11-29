@@ -7,6 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'prompt',
+      injectRegister: false,
       useCredentials: true,
       includeAssets: [
         'spotter-runner-192.png',
@@ -47,6 +48,11 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: '/index.html',
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/cdn-cgi\//,
+          /[?&]spotter-login=1(?:&|$)/,
+        ],
         globPatterns: ['**/*.{js,css,html}'],
         runtimeCaching: [
           {
@@ -54,6 +60,7 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: {
               cacheName: 'spotter-exercise-media-v1',
+              cacheableResponse: { statuses: [200] },
               expiration: { maxEntries: 200, maxAgeSeconds: 31_536_000 },
             },
           },
